@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field, asdict
 
-from .structs import Component
+from typing import Optional
+
+from .structs import Component, ComponentTextures
 
 
 @dataclass
@@ -21,31 +23,41 @@ class JsonComponent:
 
     texture_hashes: list[list[list[str]]] = field(default_factory=lambda: [])
 
-def filtered_as_dict(c):
-    # Exclude the blank keys from the dict
-    d = {
-        k: v
-        for k, v in asdict(c).items()
-        if not (
-            (k in ("pre_draw_vb", "sk_deltas_vb") and v == "")
-        )
-    }
 
-    return d
+JsonComponentData = dict[str, object]
+
+
+def filtered_as_dict(component: JsonComponent) -> JsonComponentData:
+    return {
+        key: value
+        for key, value in asdict(component).items()
+        if key not in ("pre_draw_vb", "sk_deltas_vb") or value != ""
+    }
 
 
 class JsonBuilder:
-    def __init__(self):
-        self.components = []
+    def __init__(self) -> None:
+        self.components: list[JsonComponent] = []
 
-    def build(self) -> list[dict]:
+    def build(self) -> list[JsonComponentData]:
         return [filtered_as_dict(c) for c in self.components]
 
-    def add_component(self, component: Component, textures=None, game="zzz"):
-        j = self.jsonify_component(component, textures, game)
-        self.components.append(j)
+    def add_component(
+        self,
+        component: Component,
+        textures: Optional[ComponentTextures] = None,
+        game: str = "zzz",
+    ) -> JsonComponent:
+        metadata = self.jsonify_component(component, textures, game)
+        self.components.append(metadata)
+        return metadata
 
-    def jsonify_component(self, component: Component, textures=None, game="zzz"):
+    def jsonify_component(
+        self,
+        component: Component,
+        textures: Optional[ComponentTextures] = None,
+        game: str = "zzz",
+    ) -> JsonComponent:
         json_component = JsonComponent(component_name=component.name)
 
         json_component.texture_hashes = [[] for _ in component.object_indices]
@@ -60,9 +72,9 @@ class JsonBuilder:
                 json_component.texture_hashes = [
                     [
                         [texture_type, texture.path.suffix, texture.hash]
-                        for (texture, texture_type) in textures[first_index]
+                        for texture, texture_type in selections
                     ]
-                    for first_index in textures
+                    for selections in textures.values()
                 ]
             if game == "zzz":
                 json_component.ib = component.ib_hash

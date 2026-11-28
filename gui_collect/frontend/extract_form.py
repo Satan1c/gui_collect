@@ -4,6 +4,7 @@ import traceback
 import tkinter as tk
 
 from pathlib import Path
+from typing import NamedTuple, Optional
 
 from .xtk.FlatButton import FlatButton
 from .xtk.EntryWithPlaceholder import EntryWithPlaceholder
@@ -17,11 +18,24 @@ from .state import State
 
 from gui_collect.backend.config.Config import Config
 from gui_collect.backend.analysis.FrameAnalysis import FrameAnalysis
+from gui_collect.backend.analysis.structs import (
+    CollectionOptions,
+    Component,
+    ComponentTextures,
+)
 from gui_collect.backend.utils import is_valid_hash
 from gui_collect.backend.analysis import targeted_analysis
 
 
 logger = logging.getLogger(__name__)
+
+
+class ExtractionInput(NamedTuple):
+    name: str
+    hashes: list[str]
+    component_names: list[str]
+    options: list[CollectionOptions]
+    path: Path
 
 
 class ExtractForm(tk.Frame):
@@ -323,7 +337,9 @@ class ExtractForm(tk.Frame):
                 column=1, row=1, rowspan=2, padx=16, pady=16, sticky="nsew"
             )
 
-    def collect_input(self, skip_collect_nothing=True):
+    def collect_input(
+        self, skip_collect_nothing: bool = True
+    ) -> Optional[ExtractionInput]:
         path = Path(self.parent.address_frame.path)
         extract_name = self.extract_name.get().strip().replace(" ", "")
 
@@ -335,7 +351,7 @@ class ExtractForm(tk.Frame):
                 continue
             if not is_valid_hash(input_component.hash):
                 logger.warning("<ERROR>Invalid hash: %s</ERROR>", input_component.hash)
-                return None, None, None, None, None
+                return None
 
             # Don't include components with none of the collect options enabled
             if skip_collect_nothing:
@@ -350,25 +366,7 @@ class ExtractForm(tk.Frame):
             input_component_names.append(input_component.name)
             input_components_options.append(input_component.options)
 
-        # all_options = {
-        #     'collect_model_data': True, 'collect_model_hashes': True,
-        #     'collect_texture_data': True, 'collect_texture_hashes': True,
-        # }
-        # return (
-        #     'Castorice',
-        #     ['c5794477', 'f2584f98', 'fd990f82', '82e3ac33'],
-        #     ['Hair', 'Face', 'Body', 'Scythe'],
-        #     [{**all_options}] * 4,
-        #     path
-        # )
-        # return (
-        #     'Anaxa',
-        #     ['88914f28', 'e0d51cde', '62a2c7ac', '364073b1', '7dd2153f'],
-        #     ['Hair', 'Face', 'Body', 'Gun', 'Core'],
-        #     [{**all_options}] * 5,
-        #     path
-        # )
-        return (
+        return ExtractionInput(
             extract_name,
             input_component_hashes,
             input_component_names,
@@ -376,23 +374,17 @@ class ExtractForm(tk.Frame):
             path,
         )
 
-    def generated_targeted_dump_ini(self):
-        extract_name, input_component_hashes, input_component_names, _, path = (
-            self.collect_input(skip_collect_nothing=False)
-        )
-        if not input_component_hashes:
+    def generated_targeted_dump_ini(self) -> None:
+        inputs = self.collect_input(skip_collect_nothing=False)
+        if inputs is None or not inputs.hashes:
             logger.error("Targeted Ini Generation Aborted! No valid hashes provided.")
             return
 
-        d3dx_path = path.parent
-        if not (d3dx_path / "d3dx.ini").exists():
-            d3dx_path = None
-
         targeted_options = self.cfg.data.game[self.variant.value].targeted_options
         targeted_analysis.generate(
-            extract_name,
-            input_component_hashes,
-            input_component_names,
+            inputs.name,
+            inputs.hashes,
+            inputs.component_names,
             dump_rt=targeted_options.dump_rt,
             force_dump_dds=targeted_options.force_dump_dds,
             symlink=targeted_options.symlink,
@@ -402,36 +394,32 @@ class ExtractForm(tk.Frame):
     def clear_targeted_dump_ini(self):
         targeted_analysis.clear()
 
-    def start_extraction(self):
+    def start_extraction(self) -> None:
         st = time.time()
 
-        (
-            extract_name,
-            input_component_hashes,
-            input_component_names,
-            input_components_options,
-            path,
-        ) = self.collect_input()
-        if not input_component_hashes:
+        inputs = self.collect_input()
+        if inputs is None or not inputs.hashes:
             logger.error("Frame Analysis Aborted! No valid hashes provided.")
             return
-        if not extract_name:
+
+        if not inputs.name:
             logger.error(
                 "Frame Analysis Aborted! You must provided a name for the extracted model."
             )
             return
-        if not (path / "log.txt").exists():
+        if not (inputs.path / "log.txt").exists():
             logger.error(
-                'Frame Analysis Aborted! Invalid frame analysis path: "%s".', str(path)
+                'Frame Analysis Aborted! Invalid frame analysis path: "%s".',
+                str(inputs.path),
             )
             return
 
-        frame_analysis = FrameAnalysis(path)
+        frame_analysis = FrameAnalysis(inputs.path)
         self.state.set_var(State.K.FRAME_ANALYSIS, frame_analysis)
         extracted_components = frame_analysis.extract(
-            input_component_hashes,
-            input_component_names,
-            input_components_options,
+            inputs.hashes,
+            inputs.component_names,
+            inputs.options,
             game=self.variant.value,
             reverse_shapekeys=(
                 self.cfg.data.reverse_shapekeys_hsr
@@ -457,7 +445,7 @@ class ExtractForm(tk.Frame):
         if len(textures_component_idx) > 0:
             self.state.lock_sidebar()
             self.parent.texture_picker.load(
-                extract_name,
+                inputs.name,
                 extracted_components,
                 textures_component_idx,
                 finish_extraction_callback=self.finish_extraction,
@@ -468,11 +456,14 @@ class ExtractForm(tk.Frame):
             self.update_idletasks()
             logger.info("Ready {:.3}s".format(time.time() - st))
         else:
-            self.finish_extraction(extract_name, extracted_components)
+            self.finish_extraction(inputs.name, extracted_components)
 
     def finish_extraction(
-        self, extract_name, extracted_components, collected_textures=None
-    ):
+        self,
+        extract_name: str,
+        extracted_components: list[Component],
+        collected_textures: Optional[list[ComponentTextures]] = None,
+    ) -> None:
         try:
             frame_analysis = self.state.get_var(State.K.FRAME_ANALYSIS)
             frame_analysis.export(

@@ -3,6 +3,7 @@ import time
 import logging
 from collections import OrderedDict
 from pathlib import Path
+from typing import Optional
 
 from gui_collect.backend.utils.buffer_utils.structs import BufferType
 from gui_collect.backend.utils.texture_utils.TextureManager import TextureManager
@@ -15,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 class LogAnalysis:
-    def __init__(self, frame_analysis_path: Path):
+    def __init__(self, frame_analysis_path: Path) -> None:
         self.frame_analysis_path = frame_analysis_path
         self.log_data = parse_frame_analysis_log_file(
             self.frame_analysis_path / "log.txt"
@@ -27,9 +28,9 @@ class LogAnalysis:
         self,
         extract_component: Component,
         component_hash: str,
-        component_hash_type: str = None,
-        game="zzz",
-        reverse_shapekeys=False,
+        component_hash_type: Optional[BufferType] = None,
+        game: str = "zzz",
+        reverse_shapekeys: bool = False,
     ) -> None:
         st = time.time()
         if not component_hash_type:
@@ -75,7 +76,7 @@ class LogAnalysis:
         self.check_analysis(extract_component)
         logger.info("Log Based Extraction Done: {:.6}s".format(time.time() - st))
 
-    def guess_hash_type(self, target_hash):
+    def guess_hash_type(self, target_hash: str) -> Optional[BufferType]:
         for id in self.log_data:
             if (
                 "IASetIndexBuffer" in self.log_data[id]
@@ -99,7 +100,7 @@ class LogAnalysis:
                 return BufferType.Blend_VB
         return None
 
-    def get_relevant_ids(self, target_hash, target_hash_type: BufferType):
+    def get_relevant_ids(self, target_hash: str, target_hash_type: BufferType) -> list[str]:
         if target_hash_type == BufferType.IB:
             return [
                 id
@@ -128,8 +129,8 @@ class LogAnalysis:
             raise Exception()
 
     def set_relevant_ids(
-        self, component: Component, component_hash, component_hash_type
-    ):
+        self, component: Component, component_hash: str, component_hash_type: BufferType
+    ) -> None:
         component.ids = self.get_relevant_ids(component_hash, component_hash_type)
         logger.debug('Relevant IB IDs: {}'.format(component.ids))
         if len(component.ids) == 0:
@@ -740,26 +741,25 @@ class LogAnalysis:
 
         return Path(self.frame_analysis_path, filename)
 
-    def get_prev_draw_id(self, draw_id: str):
-        draw_id = int(draw_id)
-        if draw_id == 1:
+    def get_prev_draw_id(self, draw_id: str) -> str:
+        draw_number = int(draw_id)
+        if draw_number == 1:
             raise Exception()
-        return str(draw_id - 1).zfill(6)
+        return str(draw_number - 1).zfill(6)
 
-    def get_compute_shader_hash(self, draw_id: str):
-        while "CSSetShader" not in self.log_data[draw_id]:
-            draw_id = self.get_prev_draw_id(draw_id)
-        return self.log_data[draw_id]["CSSetShader"]
+    def get_compute_shader_hash(self, draw_id: str) -> str:
+        return self._get_shader_hash(draw_id, "CSSetShader")
 
-    def get_vertex_shader_hash(self, draw_id: str):
-        while "VSSetShader" not in self.log_data[draw_id]:
-            draw_id = self.get_prev_draw_id(draw_id)
-        return self.log_data[draw_id]["VSSetShader"]
+    def get_vertex_shader_hash(self, draw_id: str) -> str:
+        return self._get_shader_hash(draw_id, "VSSetShader")
 
-    def get_pixel_shader_hash(self, draw_id: str):
-        while "PSSetShader" not in self.log_data[draw_id]:
+    def get_pixel_shader_hash(self, draw_id: str) -> str:
+        return self._get_shader_hash(draw_id, "PSSetShader")
+
+    def _get_shader_hash(self, draw_id: str, shader_command: str) -> str:
+        while shader_command not in self.log_data[draw_id]:
             draw_id = self.get_prev_draw_id(draw_id)
-        return self.log_data[draw_id]["PSSetShader"]
+        return self.log_data[draw_id][shader_command]
 
     def get_vb_hash(self, draw_id: str, slot: int):
         if (

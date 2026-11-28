@@ -46,7 +46,7 @@ def read_header(buffer: TextIOWrapper):
     return header, elements, vertex_data_start_pos
 
 
-def read_ib_header(buffer_path: Path):
+def read_ib_header(buffer_path: Path) -> tuple[str, dict[str, str], int]:
     key_value_pattern = re.compile(r"^\s*(.*?): (.*)$")
 
     header: dict[str, str] = {}
@@ -62,9 +62,10 @@ def read_ib_header(buffer_path: Path):
                 header_lines.append(line.rstrip("\n"))
                 pos = buffer.tell()
 
+            elif line.strip() in ("", "index-data:"):
+                pos = buffer.tell()
+                index_data_start_pos = pos
             else:
-                if line.strip() in ("", "index-data:"):
-                    pos = buffer.tell()
                 index_data_start_pos = pos
                 break
 

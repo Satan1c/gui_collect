@@ -2,6 +2,8 @@ import tkinter as tk
 from dataclasses import dataclass
 from pathlib import Path
 
+from gui_collect.backend.analysis.structs import CollectionOptions
+
 from .EntryWithPlaceholder import EntryWithPlaceholder
 from .FlatImageButton import FlatImageButton
 from .Tooltip import Tooltip
@@ -12,7 +14,7 @@ from ..style import GAME_ACCENT_MAPPING
 class InputComponent:
     hash: str
     name: str
-    options: dict[str, any]
+    options: CollectionOptions
 
 
 class InputComponentFrameList(tk.Frame):
@@ -186,7 +188,7 @@ class InputComponentFrame(tk.Frame):
         self.columnconfigure(1, weight=0)
         self.columnconfigure(2, weight=0)
 
-    def get(self):
+    def get(self) -> InputComponent:
         return InputComponent(
             hash=self.component_hash_entry.get().strip(),
             name=self.component_name_entry.get().strip().replace(" ", ""),

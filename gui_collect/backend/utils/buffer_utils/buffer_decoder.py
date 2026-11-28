@@ -2,6 +2,9 @@ import logging
 import re
 import struct
 from pathlib import Path
+from typing import Callable, Optional, Union
+
+from .structs import VertexAttribute, VertexBuffer
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +30,14 @@ snorm8_pattern = re.compile(r"""(?:[RGBAD]8)+_SNORM""")
 snorm16_pattern = re.compile(r"""(?:[RGBAD]16)+_SNORM""")
 
 
-def get_byte_width(dxgi_format: str):
+def get_byte_width(dxgi_format: str) -> int:
     matches = re.findall(r"([0-9]+)", dxgi_format.split("_", maxsplit=1)[0])
     return sum([int(x) for x in matches]) // 8
 
 
-def get_decoder(dxgi_format: str):
+def get_decoder(
+    dxgi_format: str,
+) -> Callable[[Union[bytes, bytearray], int], VertexAttribute]:
     matches = re.findall(r"([0-9]+)", dxgi_format.split("_", maxsplit=1)[0])
     component_count = len(matches)
 
@@ -139,10 +144,10 @@ def collect_binary_buffer_data(
     buffer_formats: list[str],
     buffer_stride: int,
     *,
-    shapekey_buffer_path: Path = None,
-    shapekey_cb_paths: list[Path] = None,
-):
-    buffer = buffer_path.read_bytes()
+    shapekey_buffer_path: Optional[Path] = None,
+    shapekey_cb_paths: Optional[list[Path]] = None,
+) -> VertexBuffer:
+    buffer: Union[bytes, bytearray] = buffer_path.read_bytes()
 
     # May only be used for hsr/zzz extractions
     if shapekey_buffer_path and shapekey_cb_paths:

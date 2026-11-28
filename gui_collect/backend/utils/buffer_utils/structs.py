@@ -1,4 +1,9 @@
 from enum import Enum, auto
+from typing import Sequence, Union
+
+
+VertexAttribute = Sequence[Union[int, float]]
+VertexBuffer = list[list[VertexAttribute]]
 
 
 class BufferType(Enum):

@@ -1,19 +1,24 @@
 import logging
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 from .buffer_decoder import get_encoder
-from .structs import BufferElement
+from .structs import BufferElement, VertexBuffer
 
 logger = logging.getLogger(__name__)
 
 
-def merge_buffers(buffers, buffer_formats: list[list[BufferElement]]):
+def merge_buffers(
+    buffers: Sequence[VertexBuffer], buffer_formats: Sequence[list[BufferElement]]
+) -> str:
     merged_data, merged_format = _merge_buffer_data(buffers, buffer_formats)
     return construct_combined_buffer(merged_data, merged_format)
 
 
-def merge_buffers_binary(buffers, buffer_formats: list[list[BufferElement]]):
+def merge_buffers_binary(
+    buffers: Sequence[VertexBuffer], buffer_formats: Sequence[list[BufferElement]]
+) -> tuple[str, bytes]:
     merged_data, merged_format = _merge_buffer_data(buffers, buffer_formats)
     return (
         construct_combined_buffer_header(merged_data, merged_format),
@@ -21,7 +26,9 @@ def merge_buffers_binary(buffers, buffer_formats: list[list[BufferElement]]):
     )
 
 
-def _merge_buffer_data(buffers, buffer_formats: list[list[BufferElement]]):
+def _merge_buffer_data(
+    buffers: Sequence[VertexBuffer], buffer_formats: Sequence[list[BufferElement]]
+) -> tuple[VertexBuffer, list[BufferElement]]:
     vertex_counts = [len(buffer) for buffer in buffers]
     if len(set(vertex_counts)) != 1:
         raise Exception(f"Buffer vertex count mismatch: {vertex_counts}")
@@ -41,7 +48,9 @@ def _merge_buffer_data(buffers, buffer_formats: list[list[BufferElement]]):
     return merged_data, merged_format
 
 
-def construct_combined_buffer_header(buffer_data, buffer_elements: list[BufferElement]):
+def construct_combined_buffer_header(
+    buffer_data: VertexBuffer, buffer_elements: list[BufferElement]
+) -> str:
     stride = sum([element.ByteWidth for element in buffer_elements])
 
     vb_merged = "\n".join([
@@ -78,8 +87,8 @@ def construct_combined_buffer_header(buffer_data, buffer_elements: list[BufferEl
 
 
 def construct_combined_buffer_binary(
-    buffer_data, buffer_elements: list[BufferElement]
-):
+    buffer_data: VertexBuffer, buffer_elements: list[BufferElement]
+) -> bytes:
     encoders = [get_encoder(element.Format) for element in buffer_elements]
 
     return b"".join([
@@ -90,8 +99,9 @@ def construct_combined_buffer_binary(
     ])
 
 
-def construct_combined_buffer(buffer_data, buffer_elements: list[BufferElement]):
-
+def construct_combined_buffer(
+    buffer_data: VertexBuffer, buffer_elements: list[BufferElement]
+) -> str:
     vb_merged = construct_combined_buffer_header(buffer_data, buffer_elements)
 
     byte_offset = 0
@@ -125,7 +135,7 @@ def construct_combined_buffer(buffer_data, buffer_elements: list[BufferElement])
 
 # Fallback for frame analysis dumps which are missing the ib .buf file:
 # repacks the index data of the ib .txt into its binary representation.
-def construct_ib_binary(ib_path: Path, index_data_start_pos: int, dxgi_format: str):
+def construct_ib_binary(ib_path: Path, index_data_start_pos: int, dxgi_format: str) -> bytes:
     if index_data_start_pos < 0:
         raise Exception(f"{ib_path.name} has no index data")
     if not dxgi_format:

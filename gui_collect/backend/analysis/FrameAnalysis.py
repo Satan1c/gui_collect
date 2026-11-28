@@ -1,24 +1,22 @@
 import json
 import logging
-import os
 import shutil
 import time
 import traceback
 import struct
 from pathlib import Path
+from typing import Iterable, Optional, Sequence, TypedDict
 
 from gui_collect.backend.config.Config import Config
 from gui_collect.backend.utils.buffer_utils.buffer_decoder import (
     collect_binary_buffer_data,
 )
 from gui_collect.backend.utils.buffer_utils.buffer_encoder import (
-    construct_ib_binary,
     merge_buffers,
     merge_buffers_binary,
 )
 from gui_collect.backend.utils.buffer_utils.buffer_reader import (
     get_buffer_elements,
-    read_ib_header,
 )
 from gui_collect.backend.utils.buffer_utils.exceptions import InvalidTextBufferException
 from gui_collect.backend.utils.buffer_utils.structs import (
@@ -28,23 +26,32 @@ from gui_collect.backend.utils.buffer_utils.structs import (
     POSITION_EXTRA_TANGENT_FMT,
     POSITION_FMT,
     SKDELTAS_FMT,
+    BufferElement,
+    VertexBuffer,
 )
 from gui_collect.common import open_folder
-from .JsonBuilder import JsonBuilder
+from .JsonBuilder import JsonBuilder, JsonComponent
 from .LogAnalysis import LogAnalysis
-from .structs import Component
+from .component_export import (
+    write_component_buffers,
+    write_component_sk_buffer,
+    write_component_textures,
+)
+from .structs import CollectionOptions, Component, ComponentTextures, ShapekeyOffset
 
 logger = logging.getLogger(__name__)
 
 
-class Offset:
-    def __init__(self, offset, count):
-        self.offset = offset
-        self.count = count
+BufferReadResult = tuple[Optional[VertexBuffer], Optional[list[BufferElement]]]
+
+
+class ShapekeyArguments(TypedDict, total=False):
+    shapekey_buffer_path: Path
+    shapekey_cb_paths: list[Path]
 
 
 class FrameAnalysis:
-    def __init__(self, frame_analysis_path: Path):
+    def __init__(self, frame_analysis_path: Path) -> None:
         logger.info("Starting Frame Analysis: <PATH>%s</PATH>\n", frame_analysis_path)
         self.path = frame_analysis_path
         self.log_analysis = LogAnalysis(self.path)
@@ -52,19 +59,19 @@ class FrameAnalysis:
 
     def extract(
         self,
-        input_component_hashes,
-        input_component_names,
-        input_components_options,
-        game="zzz",
-        reverse_shapekeys=False,
-    ) -> list[Component]:
+        input_component_hashes: Iterable[str],
+        input_component_names: Iterable[str],
+        input_components_options: Iterable[CollectionOptions],
+        game: str = "zzz",
+        reverse_shapekeys: bool = False,
+    ) -> Optional[list[Component]]:
         if self.log_analysis.log_data is None:
             logger.error("Log Analysis Failed!")
-            return
+            return None
 
         components: list[Component] = []
         for name, target_hash, options in zip(
-                input_component_names, input_component_hashes, input_components_options
+            input_component_names, input_component_hashes, input_components_options
         ):
             c = Component(name=name, options=options)
 
@@ -78,16 +85,13 @@ class FrameAnalysis:
                     c, target_hash, game=game, reverse_shapekeys=reverse_shapekeys
                 )
                 c.print()
-            except BufferError:
+            except (BufferError, ZeroDivisionError):
                 logger.error("Log Analysis Failed!")
-                return
-            except ZeroDivisionError:
-                logger.error("Log Analysis Failed!")
-                return
+                return None
             except Exception as X:
                 logger.error("Log Analysis Failed: %s", X)
                 logger.error("%s", traceback.format_exc())
-                return
+                return None
 
             components.append(c)
 
@@ -109,8 +113,11 @@ class FrameAnalysis:
         return components
 
     def get_position_data(
-        self, buffer_paths: list[Path], buffer_stride: int = None, shapekey_args={}
-    ):
+        self,
+        buffer_paths: list[Path],
+        buffer_stride: Optional[int] = None,
+        shapekey_args: Optional[ShapekeyArguments] = None,
+    ) -> BufferReadResult:
         if len(buffer_paths) == 0:
             return None, None
 
@@ -133,15 +140,20 @@ class FrameAnalysis:
                         f"<WARNING>{p.name}</WARNING>", extra={"TIMESTAMP": False}
                     )
 
+        if buffer_stride is None:
+            raise InvalidTextBufferException("Position buffer stride is unavailable")
+
         buffer_path = buffer_paths[0].with_suffix(".buf")
         buffer_formats = [element.Format for element in buffer_elements]
         buffer = collect_binary_buffer_data(
-            buffer_path, buffer_formats, buffer_stride, **shapekey_args
+            buffer_path, buffer_formats, buffer_stride, **(shapekey_args or {})
         )
 
         return buffer, buffer_elements
 
-    def get_blend_data(self, buffer_paths: list[Path], expected_vertex_count: int):
+    def get_blend_data(
+        self, buffer_paths: list[Path], expected_vertex_count: int
+    ) -> BufferReadResult:
         if len(buffer_paths) == 0:
             return None, None
         logger.debug(
@@ -166,7 +178,7 @@ class FrameAnalysis:
 
         return buffer, buffer_elements
 
-    def get_texcoord_data(self, buffer_paths: list[Path]):
+    def get_texcoord_data(self, buffer_paths: list[Path]) -> BufferReadResult:
         if len(buffer_paths) == 0:
             return None, None
 
@@ -186,7 +198,7 @@ class FrameAnalysis:
 
             return buffer, buffer_elements
 
-    def get_sk_data(self, buffer_paths: list[Path]):
+    def get_sk_data(self, buffer_paths: list[Path]) -> BufferReadResult:
         if len(buffer_paths) == 0:
             return None, None
 
@@ -201,51 +213,43 @@ class FrameAnalysis:
 
         return buffer, buffer_elements
 
-    def get_sk_offsets(self, shapekey_buffer_path: Path):
+    def get_sk_offsets(self, shapekey_buffer_path: Path) -> list[ShapekeyOffset]:
         record_format = "<I9f"
         record_size = struct.calcsize(record_format)
-        sk_deltas = []
+        offsets: list[ShapekeyOffset] = []
+        start = 0
+        count = 0
+        previous_index = -1
 
-        with open(shapekey_buffer_path, "rb") as f:
-            while chunk := f.read(record_size):
-                if len(chunk) == record_size:
-                    unpacked_data = struct.unpack(record_format, chunk)
-                    sk_deltas.append({
-                        "VINDEX": unpacked_data[0],
-                        "POSITION": unpacked_data[1:4],
-                        "NORMAL": unpacked_data[4:7],
-                        "TANGENT": unpacked_data[7:10],
-                    })
+        with shapekey_buffer_path.open("rb") as buffer:
+            while len(chunk := buffer.read(record_size)) == record_size:
+                vertex_index = struct.unpack_from("<I", chunk)[0]
+                if vertex_index <= previous_index:
+                    offsets.append({"offset": start, "count": count - start})
+                    start = count
 
-        if len(sk_deltas) == 0:
-            return []
+                previous_index = vertex_index
+                count += 1
 
-        offsets: list[Offset] = []
-
-        offset: int = 0
-        for i in range(len(sk_deltas)):
-            vindex = sk_deltas[i]["VINDEX"]
-            if i + 1 >= len(sk_deltas):
-                break
-            next_vindex = sk_deltas[i + 1]["VINDEX"]
-            if vindex >= next_vindex:
-                offsets.append(Offset(offset, i - offset + 1))
-                offset = i + 1
-        offsets.append(Offset(offset, len(sk_deltas) - offset))
-
-        data_to_write = [o.__dict__ for o in offsets]
-
-        return data_to_write
+        if count:
+            offsets.append({"offset": start, "count": count - start})
+        return offsets
 
     def export(
-        self, export_name, components: list[Component], textures=None, *, game: str
-    ):
+        self,
+        export_name: str,
+        components: Sequence[Component],
+        textures: Optional[Sequence[ComponentTextures]] = None,
+        *,
+        game: str,
+    ) -> None:
         json_builder = JsonBuilder()
 
-        extract_path = Path(self.cfg.game[game].extract_path, export_name)
-        if self.cfg.game[game].game_options.clean_extract_folder:
-            if extract_path.exists():
-                shutil.rmtree(extract_path)
+        game_config = self.cfg.game[game]
+        game_options = game_config.game_options
+        extract_path = Path(game_config.extract_path, export_name)
+        if game_options.clean_extract_folder and extract_path.exists():
+            shutil.rmtree(extract_path)
         extract_path.mkdir(parents=True, exist_ok=True)
 
         binary_export = self.cfg.export_binary_buffers
@@ -258,163 +262,50 @@ class FrameAnalysis:
         st = time.time()
 
         for i, component in enumerate(components):
+            options = component.options
             logger.info(f"Exporting [{component.ib_hash}] - {component.name}")
             logger.info(
                 (
-                    f"collect_model_data = {component.options['collect_model_data']}, "
-                    f"collect_model_hashes = {component.options['collect_model_hashes']} "
+                    f"collect_model_data = {options['collect_model_data']}, "
+                    f"collect_model_hashes = {options['collect_model_hashes']} "
                 ),
                 extra={"TIMESTAMP": False},
             )
             logger.info(
                 (
-                    f"collect_texture_data = {component.options['collect_texture_data']}, "
-                    f"collect_texture_hashes = {component.options['collect_texture_hashes']}"
+                    f"collect_texture_data = {options['collect_texture_data']}, "
+                    f"collect_texture_hashes = {options['collect_texture_hashes']}"
                 ),
                 extra={"TIMESTAMP": False},
             )
 
-            if (
-                    component.options["collect_model_hashes"]
-                    or component.options["collect_texture_hashes"]
-            ):
-                json_builder.add_component(
-                    component, textures[i] if textures else None, game
+            include_metadata = (
+                options["collect_model_hashes"] or options["collect_texture_hashes"]
+            )
+            component_textures = (
+                textures[i]
+                if textures and (include_metadata or options["collect_texture_data"])
+                else None
+            )
+
+            metadata = None
+            if include_metadata:
+                metadata = json_builder.add_component(component, component_textures, game)
+
+            vb_header, vb_binary, sk_offsets = None, None, []
+            if options["collect_model_data"]:
+                vb_header, vb_binary, sk_offsets = self._prepare_model_export(
+                    export_name, extract_path, component, metadata, binary_export
                 )
 
-            vb_merged, vb_binary = None, None
-            if component.options["collect_model_data"]:
-                buffers = []
-                elements = []
-
-                position_paths = (
-                    [component.position_path]
-                    if component.position_path
-                    else component.backup_position_paths
-                )
-                blend_paths = [component.blend_path] if component.blend_path else []
-                texcoord_paths = (
-                    [component.texcoord_path]
-                    if component.texcoord_path
-                    else component.backup_texcoord_paths
-                )
-                sk_deltas_paths = (
-                    [component.shapekey_buffer_path]
-                    if component.shapekey_buffer_path
-                    else []
+            if options["collect_texture_data"] and component_textures is not None:
+                write_component_textures(
+                    export_name, extract_path, component, component_textures
                 )
 
-                # In HSR, the position buffer can either be 56 or 40 stride. In addition, the blend stride can be
-                # strides 32 or 16 or 4 We can infer the correct stride with no ambiguity for each by matching the
-                # position vertex counts to the blend vertex counts computed from the different strides. This works
-                # because no ratio of position/blend stride within our possibilities is equal.
-                #     POSITION_SIZE/position_stride = BLEND_SIZE/blend_stride = vertex_count
-                #  => POSITION_SIZE/BLEND_SIZE = position_stride/blend_stride
-
-                position_stride = None
-                if component.position_path and component.blend_path:
-                    position_size = os.path.getsize(
-                        component.position_path.with_suffix(".buf")
-                    )
-                    blend_size = os.path.getsize(
-                        component.blend_path.with_suffix(".buf")
-                    )
-                    position_blend_ratio = {
-                        1.25: (40, 32),
-                        2.5 : (40, 16),
-                        10  : (40, 4),
-                        1.75: (56, 32),
-                        3.5 : (56, 16),
-                        14  : (56, 4),
-                    }
-                    try:
-                        position_stride, blend_stride = position_blend_ratio[
-                            position_size / blend_size
-                            ]
-                    except KeyError:
-                        logger.error(f'Position size: {position_size}')
-                        logger.error(f'Blend size: {blend_size}')
-                        raise Exception(
-                            "Unexpected position and blend buffer sizes given known strides"
-                        )
-
-                    logger.debug(
-                        f"Inferred position stride={position_stride} and blend stride={blend_stride}"
-                    )
-                    logger.debug(f"Vertex Count = {position_size // position_stride}")
-
-                position_data, position_elements = self.get_position_data(
-                    position_paths,
-                    position_stride,
-                    {
-                        "shapekey_buffer_path": component.shapekey_buffer_path,
-                        "shapekey_cb_paths"   : component.shapekey_cb_paths,
-                    }
-                    if component.shapekey_buffer_path and component.shapekey_cb_paths
-                    else {},
-                )
-                blend_data, blend_elements = self.get_blend_data(
-                    blend_paths, len(position_data)
-                )
-                texcoord_data, texcoord_elements = self.get_texcoord_data(
-                    texcoord_paths
-                )
-                sk_data, sk_deltas_elements = self.get_sk_data(sk_deltas_paths)
-                sk_offsets = (
-                    self.get_sk_offsets(component.shapekey_buffer_path)
-                    if component.shapekey_buffer_path
-                    else []
-                )
-
-                if not position_data:
-                    json_builder.components[-1].__setattr__(f"position_vb", "")
-                if not blend_data:
-                    json_builder.components[-1].__setattr__(f"blend_vb", "")
-                if not texcoord_data:
-                    json_builder.components[-1].__setattr__(f"texcoord_vb", "")
-
-                if position_data:
-                    buffers.append(position_data)
-                if blend_data:
-                    buffers.append(blend_data)
-                if texcoord_data:
-                    buffers.append(texcoord_data)
-
-                if position_elements:
-                    elements.append(position_elements)
-                if blend_elements:
-                    elements.append(blend_elements)
-                if texcoord_elements:
-                    elements.append(texcoord_elements)
-
-                logger.info(
-                    f"Constructing combined buffer for [{component.ib_hash}] - {component.name}"
-                )
-                if buffers:
-                    if binary_export:
-                        vb_merged, vb_binary = merge_buffers_binary(buffers, elements)
-                    else:
-                        vb_merged = merge_buffers(buffers, elements)
-
-                if component.shapekey_buffer_path:
-                    sk_buffer = (
-                        merge_buffers([sk_data], [sk_deltas_elements])
-                        if sk_data and not binary_export
-                        else None
-                    )
-                    _export_component_sk_buffer(
-                        export_name, extract_path, component, sk_buffer, sk_offsets,
-                        binary_export,
-                    )
-
-            if component.options["collect_texture_data"] and textures:
-                _export_component_textures(
-                    export_name, extract_path, component, textures[i]
-                )
-            if component.options["collect_model_data"] and vb_merged:
-                _export_component_buffers(
-                    export_name, extract_path, component, vb_merged, vb_binary,
-                    sk_offsets,
+            if vb_header:
+                write_component_buffers(
+                    export_name, extract_path, component, vb_header, vb_binary, sk_offsets
                 )
 
         json_out = json.dumps(json_builder.build(), indent=4)
@@ -422,158 +313,135 @@ class FrameAnalysis:
 
         logger.info("Export done: {:.3}s".format(time.time() - st))
 
-        if self.cfg.game[game].game_options.delete_frame_analysis:
+        if game_options.delete_frame_analysis:
             shutil.rmtree(self.path)
             logger.info(
                 "Deleted frame analysis <PATH>%s</PATH>", str(self.path.absolute())
             )
 
-        if self.cfg.game[game].game_options.open_extract_folder:
+        if game_options.open_extract_folder:
             open_folder(extract_path)
             logger.info(
                 "Opening <PATH>%s</PATH> with File Explorer", extract_path.absolute()
             )
 
-
-def _export_component_buffers(
-    export_name: str, path: Path, component: Component, vb_merged, vb_binary=None,
-    sk_offsets=None,
-):
-    if vb_binary is not None:
-        _export_component_binary_buffers(
-            export_name, path, component, vb_merged, vb_binary, sk_offsets
+    def _prepare_model_export(
+        self,
+        export_name: str,
+        extract_path: Path,
+        component: Component,
+        metadata: Optional[JsonComponent],
+        binary_export: bool,
+    ) -> tuple[Optional[str], Optional[bytes], list[ShapekeyOffset]]:
+        position_paths = (
+            [component.position_path]
+            if component.position_path
+            else component.backup_position_paths
         )
-        return
-
-    object_classification = component.object_classification
-
-    # Instead of writing the same vb0 text file multiple times,
-    # write it once, and copy and rename it to spread it across
-    # the rest of the component's parts. Copying seems faster
-    # than writing
-    main_vb0_file_path = None
-
-    for i, ib_path in enumerate(component.ib_paths):
-        prefix = export_name + component.name + object_classification[i]
-        vb0_file_name = "{}-vb0={}".format(
-            prefix,
-            component.position_hash if component.position_hash else component.draw_hash,
+        blend_paths = [component.blend_path] if component.blend_path else []
+        texcoord_paths = (
+            [component.texcoord_path]
+            if component.texcoord_path
+            else component.backup_texcoord_paths
         )
-        ib_file_name = "{}-ib={}".format(prefix, component.ib_hash)
-
-        vb0_file_path = path / (vb0_file_name + ".txt")
-        if not main_vb0_file_path:
-            vb0_file_path.write_text(vb_merged)
-            main_vb0_file_path = vb0_file_path
-        else:
-            shutil.copyfile(main_vb0_file_path, vb0_file_path)
-
-        ib_file_path = path / (ib_file_name + ".txt")
-        shutil.copyfile(ib_path, ib_file_path)
-
-
-def _export_component_binary_buffers(
-    export_name: str, path: Path, component: Component, vb_header, vb_binary, sk_offsets
-):
-    # One set of files per component: <Name>.fmt holds one ib header block per
-    # part, then the sk and vb headers; all parts share <Name>-vb.buf and
-    # <Name>-ib.buf and are told apart by their first index/index count.
-    prefix = export_name + component.name
-    (path / (prefix + "-vb.buf")).write_bytes(vb_binary)
-
-    ib_parts = [(ib_path, *read_ib_header(ib_path)) for ib_path in component.ib_paths]
-
-    ib_buf_file_path = path / (prefix + "-ib.buf")
-    dumped_ib_buf_path = next(
-        (p.with_suffix(".buf") for p, *_ in ib_parts if p.with_suffix(".buf").exists()),
-        None,
-    )
-    if dumped_ib_buf_path:
-        # The dumped .buf is the whole index buffer, shared by every part
-        shutil.copyfile(dumped_ib_buf_path, ib_buf_file_path)
-    else:
-        logger.warning(
-            "No dumped index .buf for %s in the frame analysis folder. "
-            "Reconstructing it from the parts' index data instead.",
-            prefix,
-        )
-        ib_buf_file_path.write_bytes(_reconstruct_ib_binary(ib_parts))
-
-    fmt_file_path = path / (prefix + ".fmt")
-    fmt_file_path.write_text(
-        "".join(ib_header for _, ib_header, *_ in ib_parts)
-        + _sk_header(sk_offsets)
-        + vb_header
-    )
-
-
-def _reconstruct_ib_binary(ib_parts) -> bytes:
-    ib_binary = bytearray()
-    for ib_path, _, header_data, index_data_start_pos in ib_parts:
-        dxgi_format = header_data.get("format", "")
-        data = construct_ib_binary(ib_path, index_data_start_pos, dxgi_format)
-        width = 4 if "32" in dxgi_format else 2
-        # A .txt dump may hold only the drawn range; if so, put it at its first index
-        offset = 0
-        if len(data) // width == int(header_data.get("index count", -1)):
-            offset = int(header_data.get("first index", 0)) * width
-        if len(ib_binary) < offset + len(data):
-            ib_binary.extend(bytes(offset + len(data) - len(ib_binary)))
-        ib_binary[offset : offset + len(data)] = data
-    return bytes(ib_binary)
-
-
-def _sk_header(sk_offsets) -> str:
-    if not sk_offsets:
-        return ""
-    offset_str = ",".join(str(o["offset"]) for o in sk_offsets)
-    count_str = ",".join(str(o["count"]) for o in sk_offsets)
-    return f"sk offsets: {offset_str}\nsk counts: {count_str}\n"
-
-
-def _export_component_sk_buffer(
-    export_name: str, path: Path, component: Component, sk_data, sk_offsets,
-    binary_export=False,
-):
-    prefix = export_name + component.name
-    buf_file_name = ("{}-SKDeltas.buf" if binary_export else "{}SKDeltas.buf").format(prefix)
-    txt_file_name = "{}SKDeltas.txt".format(prefix)
-
-    buf_file_path = path / buf_file_name
-    shutil.copyfile(component.shapekey_buffer_path, buf_file_path)
-    # In binary mode the sk header goes into the component's .fmt instead
-    if binary_export:
-        return
-
-    txt_file_path = path / txt_file_name
-    if sk_data is None:
-        logger.warning("No SK data to export for %s", component.name)
-        return
-
-    # Inject sk offsets/sk counts header lines (space-separated keys,
-    # matching the other dump header entries)
-    if sk_offsets:
-        # Find the topology line and inject headers after it
-        lines = sk_data.splitlines(keepends=True)
-        for i, line in enumerate(lines):
-            if line.strip().startswith("topology:"):
-                lines.insert(i + 1, _sk_header(sk_offsets))
-                break
-        sk_data = "".join(lines)
-
-    txt_file_path.write_text(sk_data)
-
-
-def _export_component_textures(
-    export_name: str, path: Path, component: Component, textures
-):
-    object_classification = component.object_classification
-    for i, first_index in enumerate(textures):
-        base_texture_file_name = "{}{}{}".format(
-            export_name, component.name, object_classification[i]
-        )
-        for texture, texture_type in textures[first_index]:
-            texture_file_name = (
-                    base_texture_file_name + texture_type + texture.path.suffix
+        position_stride = None
+        if component.position_path and component.blend_path:
+            position_stride = _infer_position_stride(
+                component.position_path, component.blend_path
             )
-            shutil.copyfile(texture.path, (path / texture_file_name))
+
+        position_data, position_elements = self.get_position_data(
+            position_paths or [],
+            position_stride,
+            {
+                "shapekey_buffer_path": component.shapekey_buffer_path,
+                "shapekey_cb_paths": component.shapekey_cb_paths,
+            }
+            if component.shapekey_buffer_path and component.shapekey_cb_paths
+            else {},
+        )
+        blend_data, blend_elements = self.get_blend_data(
+            blend_paths, len(position_data or [])
+        )
+        texcoord_data, texcoord_elements = self.get_texcoord_data(texcoord_paths or [])
+
+        if metadata is not None:
+            if not position_data:
+                metadata.position_vb = ""
+            if not blend_data:
+                metadata.blend_vb = ""
+            if not texcoord_data:
+                metadata.texcoord_vb = ""
+
+        buffers: list[VertexBuffer] = []
+        elements: list[list[BufferElement]] = []
+        for data, layout in (
+            (position_data, position_elements),
+            (blend_data, blend_elements),
+            (texcoord_data, texcoord_elements),
+        ):
+            if data and layout:
+                buffers.append(data)
+                elements.append(layout)
+
+        logger.info(
+            "Constructing combined buffer for [%s] - %s",
+            component.ib_hash,
+            component.name,
+        )
+        vb_merged, vb_binary = None, None
+        if buffers:
+            if binary_export:
+                vb_merged, vb_binary = merge_buffers_binary(buffers, elements)
+            else:
+                vb_merged = merge_buffers(buffers, elements)
+
+        sk_offsets: list[ShapekeyOffset] = []
+        if component.shapekey_buffer_path:
+            sk_data, sk_elements = self.get_sk_data([component.shapekey_buffer_path])
+            sk_offsets = self.get_sk_offsets(component.shapekey_buffer_path)
+            sk_buffer = (
+                merge_buffers([sk_data], [sk_elements])
+                if sk_data and sk_elements and not binary_export
+                else None
+            )
+            write_component_sk_buffer(
+                export_name,
+                extract_path,
+                component,
+                component.shapekey_buffer_path,
+                sk_buffer,
+                sk_offsets,
+                binary_export,
+            )
+
+        return vb_merged, vb_binary, sk_offsets
+
+
+def _infer_position_stride(position_path: Path, blend_path: Path) -> int:
+    # HSR position and blend buffers share a vertex count, so the size ratio
+    # uniquely identifies the corresponding pair of supported strides.
+    position_size = position_path.with_suffix(".buf").stat().st_size
+    blend_size = blend_path.with_suffix(".buf").stat().st_size
+    position_blend_ratio = {
+        1.25: (40, 32),
+        2.5: (40, 16),
+        10: (40, 4),
+        1.75: (56, 32),
+        3.5: (56, 16),
+        14: (56, 4),
+    }
+    try:
+        position_stride, blend_stride = position_blend_ratio[position_size / blend_size]
+    except KeyError:
+        logger.error("Position size: %s", position_size)
+        logger.error("Blend size: %s", blend_size)
+        raise Exception(
+            "Unexpected position and blend buffer sizes given known strides"
+        )
+
+    logger.debug(
+        f"Inferred position stride={position_stride} and blend stride={blend_stride}"
+    )
+    logger.debug(f"Vertex Count = {position_size // position_stride}")
+    return position_stride

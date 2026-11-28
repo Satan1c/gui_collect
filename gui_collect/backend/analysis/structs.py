@@ -4,6 +4,7 @@ import threading
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional, TypedDict
 from os.path import getsize
 
 from gui_collect.backend.utils.texture_utils.texdiag_helper import get_texdiag_info
@@ -243,16 +244,25 @@ class ID_Data:
     textures: list[Texture] = field(default_factory=lambda: [])
 
 
+CollectionOptions = dict[str, bool]
+ComponentTextures = dict[int, list[tuple[Texture, str]]]
+
+
+class ShapekeyOffset(TypedDict):
+    offset: int
+    count: int
+
+
 @dataclass
 class Component:
     name: str = ""
-    options: dict[str, any] = None
+    options: CollectionOptions = field(default_factory=dict)
 
-    position_path: Path = None
-    blend_path: Path = None
-    texcoord_path: Path = None
+    position_path: Optional[Path] = None
+    blend_path: Optional[Path] = None
+    texcoord_path: Optional[Path] = None
 
-    shapekey_buffer_path: Path = None
+    shapekey_buffer_path: Optional[Path] = None
     shapekey_buffer_hash: str = ""
     shapekey_cb_paths: list[Path] = field(default_factory=lambda: [])
     cs_hash: str = ""
@@ -264,9 +274,9 @@ class Component:
     object_indices_counts: list[int] = field(default_factory=lambda: [])
     object_classification: list[str] = field(default_factory=lambda: [])
 
-    backup_position_paths: list[Path] = None
-    backup_texcoord_paths: list[Path] = None
-    backup_draw_vb2_paths: list[Path] = None
+    backup_position_paths: Optional[list[Path]] = None
+    backup_texcoord_paths: Optional[list[Path]] = None
+    backup_draw_vb2_paths: Optional[list[Path]] = None
 
     tex_index_id: dict[int, str] = field(default_factory=lambda: {})
     draw_data: dict[int, dict[str, ID_Data]] = field(default_factory=lambda: {})

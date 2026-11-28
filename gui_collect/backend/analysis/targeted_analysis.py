@@ -1,17 +1,18 @@
 import logging
 
 from pathlib import Path
+from typing import Sequence
 
 
 logger = logging.getLogger(__name__)
 _filepath = Path("include", "auto_generated.ini")
 
 
-def get_include_path():
+def get_include_path() -> Path:
     return _filepath
 
 
-def get_status():
+def get_status() -> tuple[bool, bool]:
     exists = _filepath.exists()
     enabled = False
     if exists:
@@ -20,7 +21,7 @@ def get_status():
     return exists, enabled
 
 
-def clear(emit_log=True):
+def clear(emit_log: bool = True) -> None:
     _filepath.write_text("", encoding="utf-8")
     if emit_log:
         logger.info(
@@ -29,14 +30,14 @@ def clear(emit_log=True):
 
 
 def generate(
-    export_name,
-    model_hashes,
-    component_names,
-    dump_rt=True,
-    force_dump_dds=False,
-    symlink=False,
-    share_dupes=False,
-):
+    export_name: str,
+    model_hashes: Sequence[str],
+    component_names: Sequence[str],
+    dump_rt: bool = True,
+    force_dump_dds: bool = False,
+    symlink: bool = False,
+    share_dupes: bool = False,
+) -> None:
     targeted_content = "\n\n".join([
         "\n".join([
             "[TextureOverrideModel{}]".format(i + 1),

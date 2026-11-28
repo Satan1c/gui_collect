@@ -3,9 +3,10 @@ import logging
 
 from functools import partial
 from pathlib import Path
+from typing import Callable, Optional
 
 from gui_collect.backend.config.Config import Config
-from gui_collect.backend.analysis.structs import Component, Texture
+from gui_collect.backend.analysis.structs import Component, ComponentTextures, Texture
 from gui_collect.backend.utils.texture_utils.TextureManager import TextureManager
 
 from .state import State
@@ -48,22 +49,25 @@ class TexturePicker(tk.Frame):
 
     def load(
         self,
-        export_name,
+        export_name: str,
         components: list[Component],
         texture_components_idx: list[int],
-        finish_extraction_callback,
-    ):
+        finish_extraction_callback: Callable[
+            [str, list[Component], Optional[list[ComponentTextures]]], None
+        ],
+    ) -> None:
         logger.info("Texture picker loaded")
 
-        def helper_callback(collected_textures):
+        def helper_callback(collected_textures: list[ComponentTextures]) -> None:
             # We only display and pick textures of the components of idx in texture_components_idx
             # but the finish_extraction_callback expects us to return a textures list for
             # **all** components, so we provide default blank fields for those components
             # we don't care about
             iter_collected_textures = iter(collected_textures)
+            visible_components = set(texture_components_idx)
             components_textures = [
                 {first_index: [] for first_index in components[i].object_indices}
-                if i not in texture_components_idx
+                if i not in visible_components
                 else next(iter_collected_textures)
                 for i in range(len(components))
             ]
