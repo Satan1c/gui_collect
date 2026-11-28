@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - satan1c
     tags:
       - 'v*-satan1c.*'
       - '!v1.4.2-satan1c.2'
@@ -23,6 +25,7 @@ jobs:
       - run: python -m compileall -q gui_collect collect.py
 
   publish:
+    if: github.ref_type == 'tag'
     needs: test
     runs-on: ubuntu-24.04
     permissions:
@@ -41,5 +44,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          git for-each-ref --format='%(contents)' "$GITHUB_REF" > "$RUNNER_TEMP/release-notes.md"
           gh release create "$GITHUB_REF_NAME" "gui_collect-${GITHUB_REF_NAME}.zip" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --notes-from-tag
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "GUI Collect $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
