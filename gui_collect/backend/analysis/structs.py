@@ -73,11 +73,13 @@ class Texture:
         extension: str,
         bleed: bool,
         source: Optional[TextureSource] = None,
+        dhash: Optional[str] = None,
     ) -> None:
         self.source = source if source is not None else TextureSource(filepath)
         self.path = filepath
         self.slot = int(texture_slot)
         self.hash = texture_hash
+        self.dhash = dhash
         self.contamination = contamination
         self.extension = extension
         self.bleed = bleed

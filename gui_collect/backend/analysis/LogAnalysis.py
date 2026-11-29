@@ -579,14 +579,20 @@ class LogAnalysis:
 
                     by_slot[slot] = (path, info)
 
+                dhashes = draw.get("texture_dhashes", {})
                 data.textures = [
-                    self._make_texture(*by_slot[slot]) for slot in sorted(by_slot)
+                    self._make_texture(*by_slot[slot], dhashes=dhashes)
+                    for slot in sorted(by_slot)
                 ]
 
-    def _make_texture(self, path: Path, info: dict) -> Texture:
+    def _make_texture(
+        self, path: Path, info: dict, *, dhashes: dict[tuple[int, str], str]
+    ) -> Texture:
         if path not in self._texture_sources:
             self._texture_sources[path] = TextureSource(path)
-        return Texture(path, source=self._texture_sources[path], **info)
+
+        key = (int(info["texture_slot"]), info["texture_hash"].lower())
+        return Texture(path, source=self._texture_sources[path], dhash=dhashes.get(key), **info)
 
     def _textures_from_directory(self, draw_id: str, draw: dict) -> dict[Path, dict]:
         if self._directory_textures is None:
@@ -765,6 +771,23 @@ LOG_TEXTURE_PATTERN = re.compile(
 )
 
 
+RESOURCE_DHASH_PATTERN = re.compile(r"\bdhash=([a-f0-9]{16})(?=\s|$)", re.IGNORECASE)
+
+
+def _parse_resource_binding(draw: dict, command: str, slot: str, fields: str) -> None:
+    if command != "PSSetShaderResources":
+        draw[command][slot] = fields
+        return
+
+    parts = fields.split(maxsplit=1)
+    texture_hash = parts[0].lower() if parts else ""
+    draw[command][slot] = texture_hash
+    if texture_hash and slot.isdecimal() and len(parts) > 1:
+        if match := RESOURCE_DHASH_PATTERN.search(parts[1]):
+            key = (int(slot), texture_hash)
+            draw.setdefault("texture_dhashes", {})[key] = match[1].lower()
+
+
 def parse_frame_analysis_log_file(log_path: Path):
     started_at = time.monotonic()
     for encoding in ("utf-8", "cp1252"):
@@ -870,8 +893,8 @@ def _parse_log(log_path: Path, encoding: str):
                     while s := re.match(
                         r"^\s*(.*):(?: view=0x.*?)? resource=.*? hash=(.*)$", line
                     ):
-                        # assert(s.group(1) not in log_data[draw_id][keyword])
-                        log_data[draw_id][keyword][s.group(1)] = s.group(2)
+                        slot, fields = s.groups()
+                        _parse_resource_binding(log_data[draw_id], keyword, slot, fields)
                         pos = log_file.tell()
                         line = log_file.readline()
                     log_file.seek(pos)

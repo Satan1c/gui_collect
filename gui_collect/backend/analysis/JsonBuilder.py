@@ -21,7 +21,8 @@ class JsonComponent:
     object_index_counts: list[int] = field(default_factory=lambda: [])
     object_classifications: list[str] = field(default_factory=lambda: [])
 
-    texture_hashes: list[list[list[str]]] = field(default_factory=lambda: [])
+    texture_hashes: list[list[list[str]]] = field(default_factory=list)
+    textures: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 JsonComponentData = dict[str, object]
@@ -76,6 +77,7 @@ class JsonBuilder:
                     ]
                     for selections in textures.values()
                 ]
+                json_component.textures = _texture_metadata(textures)
             if game == "zzz":
                 json_component.ib = component.ib_hash
                 json_component.blend_vb = component.blend_hash
@@ -98,3 +100,20 @@ class JsonBuilder:
             json_component.blend_vb = component.blend_hash
 
         return json_component
+
+
+def _texture_metadata(textures: ComponentTextures) -> dict[str, dict[str, str]]:
+    result: dict[str, dict[str, str]] = {}
+    for selections in textures.values():
+        for texture, _ in selections:
+            if not texture.dhash or texture.hash in result:
+                continue
+
+            metadata = {"dhash": texture.dhash}
+            texture.load_format()
+            pixel_format = texture.pixel_format
+            if pixel_format and pixel_format != "???":
+                metadata["format"] = pixel_format
+            result[texture.hash] = metadata
+
+    return result
