@@ -195,26 +195,13 @@ class TextureGrid(tk.Frame):
         )
 
         for i, component in enumerate(components):
-            if i not in self.frames:
-                self.frames[i] = {}
-            for first_index in component.object_indices:
-                frame = ScrollableFrame(self, bg="#111")
-                frame.grid(row=1, column=1, sticky="nsew")
-                frame.lower()
+            self.frames[i] = {}
+            for part_index in component.object_indices:
+                draw_frames = dict.fromkeys(component.draw_data[part_index])
+                draw_frames["active_id"] = component.tex_index_id[part_index]
+                self.frames[i][part_index] = draw_frames
 
-                initial_id = component.tex_index_id[first_index]
-                textures = component.draw_data[first_index][initial_id].textures
-
-                self.create_widgets(frame, textures, i, first_index)
-                frame.filter_mask = self.get_filter_mask(textures)
-                self.grid_widgets(frame)
-
-                self.frames[i][first_index] = {
-                    id: None for id in component.draw_data[first_index]
-                }
-                self.frames[i][first_index][initial_id] = frame
-                self.frames[i][first_index]["active_id"] = initial_id
-
+        self._ensure_frame(component_index, first_index, self.active_id)
         self.frames[self.component_index][self.first_index][self.active_id].bind(
             "<Configure>", self._on_frame_configure
         )
@@ -239,19 +226,18 @@ class TextureGrid(tk.Frame):
                 for child in active_frame.interior.winfo_children():
                     child.grid_forget()
                 self.grid_widgets(active_frame)
-                self.update_idletasks()
+                self._queue_visible_previews(active_frame)
                 break
 
     def get_filter_mask(self, textures: list[Texture]):
         filter_mask = []
         for texture in textures:
-            texture.async_read_width_height(blocking=True)
+            width, height = texture.dimensions
             is_visible = (
-                True
-                and (not self.pow_2_filter.get() or texture.is_power_of_two())
-                and self.width_filter.get(texture._width)
-                and self.height_filter.get(texture._height)
-                and self.size_filter.get(texture._size)
+                (not self.pow_2_filter.get() or texture.is_power_of_two())
+                and self.width_filter.get(width)
+                and self.height_filter.get(height)
+                and self.size_filter.get(texture.get_size())
                 and self.ext_filter.get(texture.extension)
             )
             filter_mask.append(is_visible)
@@ -292,34 +278,64 @@ class TextureGrid(tk.Frame):
     def set_active_grid_id(
         self, component_index: int, first_index: int, id: str, event
     ):
-        if self.frames[component_index][first_index][id] is not None:
-            self.frames[component_index][first_index]["active_id"] = id
-            self.set_active_grid(component_index, first_index)
+        self.frames[component_index][first_index]["active_id"] = id
+        self.set_active_grid(component_index, first_index)
+
+    def _ensure_frame(self, component_index: int, first_index: int, draw_id: str) -> None:
+        frames = self.frames[component_index][first_index]
+        if frames[draw_id] is not None:
             return
 
         frame = ScrollableFrame(self, bg="#111")
         frame.grid(row=1, column=1, sticky="nsew")
         frame.lower()
 
-        textures = self.components[component_index].draw_data[first_index][id].textures
+        textures = self.components[component_index].draw_data[first_index][draw_id].textures
         self.create_widgets(frame, textures, component_index, first_index)
         frame.filter_mask = self.get_filter_mask(textures)
-
         self.grid_widgets(frame)
+        frames[draw_id] = frame
 
-        self.frames[component_index][first_index][id] = frame
-        self.frames[component_index][first_index]["active_id"] = id
-        self.set_active_grid(component_index, first_index)
+        def on_scroll(first: str, last: str) -> None:
+            frame._scrollbar.set(first, last)
+            self._queue_visible_previews(frame)
+
+        frame._canvas.configure(yscrollcommand=on_scroll)
+
+    def _queue_visible_previews(self, frame: ScrollableFrame) -> None:
+        if getattr(frame, "preview_update_pending", False):
+            return
+        frame.preview_update_pending = True
+
+        def request_visible() -> None:
+            frame.preview_update_pending = False
+            if not frame.winfo_exists() or not self.components:
+                return
+            current = self.frames[self.component_index][self.first_index][self.active_id]
+            if frame is not current:
+                return
+
+            canvas = frame._canvas
+            top = canvas.canvasy(0)
+            bottom = canvas.canvasy(canvas.winfo_height())
+            for item in frame.interior.winfo_children():
+                if not item.winfo_ismapped():
+                    continue
+                item_top = item.winfo_y()
+                if item_top < bottom and item_top + item.winfo_height() > top:
+                    item.request_preview()
+
+        self.after_idle(request_visible)
 
     def set_active_grid(self, component_index, first_index):
-        self.frames[self.component_index][self.first_index][self.active_id].lower()
-        self.frames[self.component_index][self.first_index][self.active_id].unbind_all(
-            "<Configure>"
-        )
+        previous = self.frames[self.component_index][self.first_index][self.active_id]
+        previous.lower()
+        previous.unbind("<Configure>")
 
         self.component_index = component_index
         self.first_index = first_index
         self.active_id = self.frames[component_index][first_index]["active_id"]
+        self._ensure_frame(component_index, first_index, self.active_id)
 
         self.vs_label.config(
             text=f"VS Hash: {self.components[self.component_index].draw_data[self.first_index][self.active_id].vs_hash}"
@@ -435,3 +451,4 @@ class TextureGrid(tk.Frame):
         # print(e.widget.winfo_width(), e.widget.winfo_reqwidth())
         self.grid_refresh()
         self.grid_widgets(e.widget)
+        self._queue_visible_previews(e.widget)

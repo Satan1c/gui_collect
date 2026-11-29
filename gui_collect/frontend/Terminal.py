@@ -94,7 +94,12 @@ class Terminal(tk.Frame):
         self.update_idletasks()
         self.text_wdgt.see(tk.END)
 
-    def print(self, text="", timestamp=True):
+    def append_messages(self, messages: list[str]) -> None:
+        for message in messages:
+            self._append_message(message)
+        self.text_wdgt.see(tk.END)
+
+    def _append_message(self, text: str) -> None:
         self.text_wdgt.insert(tk.END, "\n")
 
         insert_start = 0
@@ -111,5 +116,3 @@ class Terminal(tk.Frame):
 
         if insert_start != len(text):
             self.text_wdgt.insert(tk.END, text[insert_start:])
-
-        self.text_wdgt.see(tk.END)

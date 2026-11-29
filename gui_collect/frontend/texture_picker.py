@@ -78,11 +78,12 @@ class TexturePicker(tk.Frame):
 
         self.update_idletasks()
         texture_components = [components[idx] for idx in texture_components_idx]
+        first_index = texture_components[0].object_indices[0]
         self.texture_grid.load(
-            component_index=0, first_index=0, components=texture_components
+            component_index=0, first_index=first_index, components=texture_components
         )
         self.texture_bar.load(
-            component_index=0, first_index=0, components=texture_components
+            component_index=0, first_index=first_index, components=texture_components
         )
         self.bind_keys()
         self.bind_modifiers()
@@ -119,6 +120,7 @@ class TexturePicker(tk.Frame):
         self.callback = None
         self._state.unregister_texture_picker()
 
+        TextureManager.get_instance().clear()
         self.texture_grid.unload()
         self.texture_bar.unload()
 
@@ -416,6 +418,9 @@ class ComponentPartTextureFrame(tk.Frame):
         self.grid_columnconfigure(3, weight=0)
 
     def set_thumbnail_image(self, thumbnail_image: tk.PhotoImage, width, height):
+        if not self.winfo_exists():
+            return
+
         self.thumbnail_image = thumbnail_image.subsample(self.sub_level)
         self.thumbnail_canvas.delete("all")
         self.thumbnail_canvas.create_image(

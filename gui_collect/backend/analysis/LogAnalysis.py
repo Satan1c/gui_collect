@@ -1,17 +1,16 @@
 import re
 import time
 import logging
-from collections import OrderedDict
+from collections import defaultdict
 from pathlib import Path
 from typing import Optional
 
 from gui_collect.backend.utils.buffer_utils.structs import BufferType
-from gui_collect.backend.utils.texture_utils.TextureManager import TextureManager
 
-from .structs import Texture, Component, ID_Data
+from .structs import Component, ID_Data, Texture, TextureSource
 
 
-DIR_TEXTURE_PATTERN = re.compile(r"^\d{6}-ps-t(\d+)=(!.!=)?([a-f0-9]{8})")
+DIR_TEXTURE_PATTERN = re.compile(r"^(\d{6})-ps-t(\d+)=(!.!=)?([a-f0-9]{8})")
 logger = logging.getLogger(__name__)
 
 
@@ -22,7 +21,13 @@ class LogAnalysis:
             self.frame_analysis_path / "log.txt"
         )
 
-        self.texture_manager = TextureManager.get_instance()
+        self._hash_types: dict[str, BufferType] = {}
+        self._draw_ids: dict[tuple[BufferType, str], list[str]] = defaultdict(list)
+        self._shader_hashes: dict[tuple[str, str], str] = {}
+        self._index_draws()
+
+        self._texture_sources: dict[Path, TextureSource] = {}
+        self._directory_textures: Optional[dict[str, list[tuple[Path, re.Match[str]]]]] = None
 
     def extract(
         self,
@@ -63,70 +68,42 @@ class LogAnalysis:
                 extract_component, root_pose_id_pair[0], root_pose_id_pair[1]
             )
 
-        self.set_textures_id(extract_component, game)
-
-        if str(self.frame_analysis_path.absolute()).isascii():
-            self.set_textures_from_log(extract_component)
-        else:
-            logger.warning(
-                "Non ASCII characters detected in frame analysis path. Falling back to texdiag.exe to find texture formats."
-            )
-            self.set_textures_from_dir(extract_component)
+        if (
+            extract_component.options.get("collect_texture_data")
+            or extract_component.options.get("collect_texture_hashes")
+        ):
+            self.set_textures_id(extract_component, game)
+            self.collect_textures(extract_component)
 
         self.check_analysis(extract_component)
         logger.info("Log Based Extraction Done: {:.6}s".format(time.time() - st))
 
+    def _index_draws(self) -> None:
+        for draw_id, draw in (self.log_data or {}).items():
+            vertex_buffers = draw.get("IASetVertexBuffers", {})
+            index_hash = draw.get("IASetIndexBuffer")
+            bindings = (
+                (BufferType.IB, index_hash),
+                (BufferType.Draw_VB, vertex_buffers.get("0")),
+                (BufferType.Blend_VB, vertex_buffers.get("2")),
+            )
+
+            # Hash guessing preserves draw order even for a blend-only pose draw.
+            for resource_type, resource_hash in bindings:
+                if resource_hash is None:
+                    continue
+                self._hash_types.setdefault(resource_hash, resource_type)
+                if resource_type != BufferType.Blend_VB or index_hash is not None:
+                    self._draw_ids[resource_type, resource_hash].append(draw_id)
+
     def guess_hash_type(self, target_hash: str) -> Optional[BufferType]:
-        for id in self.log_data:
-            if (
-                "IASetIndexBuffer" in self.log_data[id]
-                and self.log_data[id]["IASetIndexBuffer"] == target_hash
-            ):
-                logger.debug(f"Got IB Hash [{target_hash}]")
-                return BufferType.IB
-            if (
-                "IASetVertexBuffers" in self.log_data[id]
-                and "0" in self.log_data[id]["IASetVertexBuffers"]
-                and self.log_data[id]["IASetVertexBuffers"]["0"] == target_hash
-            ):
-                logger.debug(f"Got Draw Hash [{target_hash}]")
-                return BufferType.Draw_VB
-            if (
-                "IASetVertexBuffers" in self.log_data[id]
-                and "2" in self.log_data[id]["IASetVertexBuffers"]
-                and self.log_data[id]["IASetVertexBuffers"]["2"] == target_hash
-            ):
-                logger.debug(f"Got Blend Hash [{target_hash}]")
-                return BufferType.Blend_VB
-        return None
+        return self._hash_types.get(target_hash)
 
     def get_relevant_ids(self, target_hash: str, target_hash_type: BufferType) -> list[str]:
-        if target_hash_type == BufferType.IB:
-            return [
-                id
-                for id in self.log_data
-                if "IASetIndexBuffer" in self.log_data[id]
-                and self.log_data[id]["IASetIndexBuffer"] == target_hash
-            ]
-        elif target_hash_type == BufferType.Draw_VB:
-            return [
-                id
-                for id in self.log_data
-                if "IASetVertexBuffers" in self.log_data[id]
-                and "0" in self.log_data[id]["IASetVertexBuffers"]
-                and self.log_data[id]["IASetVertexBuffers"]["0"] == target_hash
-            ]
-        elif target_hash_type == BufferType.Blend_VB:
-            return [
-                id
-                for id in self.log_data
-                if "IASetVertexBuffers" in self.log_data[id]
-                and "2" in self.log_data[id]["IASetVertexBuffers"]
-                and self.log_data[id]["IASetVertexBuffers"]["2"] == target_hash
-                and "IASetIndexBuffer" in self.log_data[id] # Only match IB DrawIndexed and not the pose draw
-            ]
-        else:
-            raise Exception()
+        if target_hash_type not in (BufferType.IB, BufferType.Draw_VB, BufferType.Blend_VB):
+            raise ValueError(f"Unsupported draw resource type: {target_hash_type}")
+
+        return list(self._draw_ids.get((target_hash_type, target_hash), ()))
 
     def set_relevant_ids(
         self, component: Component, component_hash: str, component_hash_type: BufferType
@@ -153,7 +130,7 @@ class LogAnalysis:
             ib_first_index = self.get_ib_first_index(id)
             ib_index_count = self.get_ib_index_count(id)
 
-            if ib_first_index not in object_indices:
+            if ib_first_index not in component.draw_data:
                 component.draw_data[ib_first_index] = {id: ID_Data(vs_hash, ps_hash)}
                 ib_filepath = self.compile_ib_filepath(id, ib_hash, vs_hash, ps_hash)
                 if not ib_filepath.exists():
@@ -571,95 +548,66 @@ class LogAnalysis:
                     iter(component.draw_data[first_index])
                 )
 
-    def set_textures_from_log(self, component: Component):
-        """
-        Save parsed texture data from log.txt to its component
-        """
-        for first_index in component.draw_data:
-            initial_id = component.tex_index_id[first_index]
-            for id in component.draw_data[first_index]:
-                if "textures" not in self.log_data[id]:
-                    continue
+    def collect_textures(self, component: Component) -> None:
+        for draws in component.draw_data.values():
+            for draw_id, data in draws.items():
+                draw = self.log_data[draw_id]
+                logged = draw.get("textures", {})
+                candidates = {
+                    Path(path): info for path, info in logged.items()
+                    if Path(path).is_file()
+                }
 
-                component.draw_data[first_index][id].textures = sorted(
-                    [
-                        Texture(Path(texture_str_filepath), **texture_info)
-                        for texture_str_filepath, texture_info in self.log_data[id][
-                            "textures"
-                        ].items()
-                        if Path(texture_str_filepath).exists()
-                    ],
-                    key=lambda t: t.slot,
-                )
+                # Some dumps omit texture lines or encode filenames incorrectly.
+                if not candidates:
+                    candidates = self._textures_from_directory(draw_id, draw)
 
-                # User may have dumped the texture as both jpg and dds. Dedupe keeping the dds.
-                deduped_textures = OrderedDict()
-                for tex in component.draw_data[first_index][id].textures:
-                    if tex.slot not in deduped_textures:
-                        deduped_textures[tex.slot] = tex
-                        continue
+                by_slot = {}
+                for path, info in candidates.items():
+                    slot = int(info["texture_slot"])
+                    previous = by_slot.get(slot)
+                    if previous is not None:
+                        _, previous_info = previous
+                        if previous_info["texture_hash"] != info["texture_hash"]:
+                            logger.warning(
+                                "Skipping texture with hash %s at slot %s colliding with %s.",
+                                info["texture_hash"], slot, previous_info["texture_hash"],
+                            )
+                            continue
+                        if info["extension"] != "dds":
+                            continue
 
-                    # It should never be the case that there are 2 textures with different
-                    # hashes at the same slot within the same draw call but handle anyways..
-                    if deduped_textures[tex.slot].hash != tex.hash:
-                        logger.warning(
-                            "Skipping texture with hash %s at slot %s colliding with texture %s at the same slot.",
-                            tex.hash,
-                            tex.slot,
-                            deduped_textures[tex.slot].hash,
-                        )
-                    # Override existing if the texture we're proccessing now is .dds
-                    elif tex.extension == "dds":
-                        logger.warning(
-                            "Discarded %s variant of texture %s in favor of dds variant.",
-                            deduped_textures[tex.slot].extension,
-                            tex.hash,
-                        )
-                        deduped_textures[tex.slot] = tex
+                    by_slot[slot] = (path, info)
 
-                component.draw_data[first_index][id].textures = list(
-                    deduped_textures.values()
-                )
+                data.textures = [
+                    self._make_texture(*by_slot[slot]) for slot in sorted(by_slot)
+                ]
 
-                # Preload textures from the id with the most useful textures discovered
-                # These textures are going to be loaded by the texture picker after
-                # analysis is done so preloading them early could save some time
-                if id == initial_id:
-                    for texture in component.draw_data[first_index][id].textures:
-                        self.texture_manager.get_image(
-                            texture, 256, callback=lambda a, b, c: None
-                        )
+    def _make_texture(self, path: Path, info: dict) -> Texture:
+        if path not in self._texture_sources:
+            self._texture_sources[path] = TextureSource(path)
+        return Texture(path, source=self._texture_sources[path], **info)
 
-    def set_textures_from_dir(self, component):
-        for first_index in component.draw_data:
-            initial_id = component.tex_index_id[first_index]
-            for id in component.draw_data[first_index]:
-                component.draw_data[first_index][id].textures = sorted(
-                    [
-                        Texture(
-                            p,
-                            texture_slot=int(m.group(1)),
-                            texture_hash=m.group(3),
-                            texture_format=0,
-                            contamination=m.group(2)[:-1] if m.group(2) else "",
-                            extension=p.suffix[1:],
-                        )
-                        for p in self.frame_analysis_path.iterdir()
-                        if p.name.startswith(id)
-                        and p.suffix in [".dds", ".jpg"]
-                        and (m := DIR_TEXTURE_PATTERN.match(p.name))
-                    ],
-                    key=lambda t: t.slot,
-                )
+    def _textures_from_directory(self, draw_id: str, draw: dict) -> dict[Path, dict]:
+        if self._directory_textures is None:
+            index = defaultdict(list)
+            for path in self.frame_analysis_path.iterdir():
+                if path.suffix.lower() in (".dds", ".jpg"):
+                    if match := DIR_TEXTURE_PATTERN.match(path.name):
+                        index[match[1]].append((path, match))
+            self._directory_textures = index
 
-                # Preload textures from the id with the most useful textures discovered
-                # These textures are going to be loaded by the texture picker after
-                # analysis is done so preloading them early could save some time
-                if id == initial_id:
-                    for texture in component.draw_data[first_index][id].textures:
-                        self.texture_manager.get_image(
-                            texture, 256, callback=lambda a, b, c: None
-                        )
+        shader_resources = draw.get("PSSetShaderResources", {})
+        return {
+            path: {
+                "texture_slot": match[2],
+                "texture_hash": match[4],
+                "contamination": match[3][:-1] if match[3] else "",
+                "extension": path.suffix[1:].lower(),
+                "bleed": match[4] not in shader_resources.get(match[2], ""),
+            }
+            for path, match in self._directory_textures.get(draw_id, [])
+        }
 
     def check_analysis(self, component: Component):
 
@@ -757,9 +705,19 @@ class LogAnalysis:
         return self._get_shader_hash(draw_id, "PSSetShader")
 
     def _get_shader_hash(self, draw_id: str, shader_command: str) -> str:
-        while shader_command not in self.log_data[draw_id]:
+        visited = []
+        while (draw_id, shader_command) not in self._shader_hashes:
+            draw = self.log_data[draw_id]
+            visited.append(draw_id)
+            if shader_command in draw:
+                self._shader_hashes[draw_id, shader_command] = draw[shader_command]
+                break
             draw_id = self.get_prev_draw_id(draw_id)
-        return self.log_data[draw_id][shader_command]
+
+        shader_hash = self._shader_hashes[draw_id, shader_command]
+        for previous_id in visited:
+            self._shader_hashes[previous_id, shader_command] = shader_hash
+        return shader_hash
 
     def get_vb_hash(self, draw_id: str, slot: int):
         if (
@@ -808,22 +766,24 @@ LOG_TEXTURE_PATTERN = re.compile(
 
 
 def parse_frame_analysis_log_file(log_path: Path):
-    st = time.time()
-    log_data = {}
-
-    # "Guess" the encoding by attempting to read the log file
-    for encoding in ["UTF-8", "cp1252"]:
+    started_at = time.monotonic()
+    for encoding in ("utf-8", "cp1252"):
         try:
-            log_path.read_text(encoding=encoding)
-            break
-        except UnicodeDecodeError as X:
+            log_data = _parse_log(log_path, encoding)
+            logger.info(
+                "Read %s/%s in %.3fs", log_path.parent.name, log_path.name,
+                time.monotonic() - started_at,
+            )
+            return log_data
+        except UnicodeDecodeError:
             continue
-    else:
-        logger.error(
-            "Malformed log.txt. Failed to decode log file using UTF-8 or cp1252 encodings"
-        )
-        return None
 
+    logger.error("Malformed log.txt. Failed to decode log file using UTF-8 or cp1252")
+    return None
+
+
+def _parse_log(log_path: Path, encoding: str):
+    log_data = {}
     with open(log_path, "r", encoding=encoding) as log_file:
         log_file.readline()  # skip first line
 
@@ -954,10 +914,4 @@ def parse_frame_analysis_log_file(log_path: Path):
 
             else:
                 continue
-    logger.info(
-        "Read {} in {:.3}s".format(
-            log_path.parent.name + "\\" + log_path.name, time.time() - st
-        )
-    )
-
     return log_data

@@ -8,44 +8,28 @@ from gui_collect.common.file_explorer import _SYSTEM
 LINE_PATTERN = re.compile(r"^(.*?)\s*=\s*(.*?)$")
 
 
-def get_texdiag_info(filepath: str):
+def get_texdiag_info(filepath: str) -> dict[str, str]:
     if _SYSTEM == "Windows":
-        return process_exe(filepath)
-    else:
-        return process_PIL(filepath)
+        try:
+            return process_exe(filepath)
+        except (OSError, ZeroDivisionError, subprocess.SubprocessError):
+            pass
+
+    return process_PIL(filepath)
 
 
-def process_PIL(filepath: str):
-    """
-    - Opens the input texture filepath with Pillow and reads its dimensions
-      and pixel format.
-    - Returns a dict with the same shape `texdiag info` output was parsed
-      into, though only the keys actually consumed elsewhere are populated:
-    ### Populated dict keys:
-    * width
-    * height
-    * format
-    """
+def process_PIL(filepath: str) -> dict[str, str]:
     from PIL import Image
 
-    with Image.open(filepath) as img:
-        try:
-            width, height = img.size
-
-            # DdsImageFile exposes ".pixel_format" for compressed DDS data (e.g. "BC7");
-            # fall back to the PIL image mode (e.g. "RGBA") for uncompressed DDS data and other formats like jpg
-            pixel_format = getattr(img, "pixel_format", None) or img.mode
-
-            return {
-                "width" : str(width),
-                "height": str(height),
-                "format": pixel_format,
-            }
-        except Exception as e:
-            raise ZeroDivisionError() from e
+    with Image.open(filepath) as image:
+        return {
+            "width": str(image.width),
+            "height": str(image.height),
+            "format": getattr(image, "pixel_format", None) or image.mode,
+        }
 
 
-def process_exe(filepath: str):
+def process_exe(filepath: str) -> dict[str, str]:
     """
     - Executes `texdiag info` on the input texture filepath.
     - Parses the stdout result and returns it as a dict.\n
@@ -65,6 +49,7 @@ def process_exe(filepath: str):
         [str(Path("modules", "texdiag.exe")), "info", "-nologo", filepath],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        timeout=30,
     )
 
     if completed_process.returncode != 0:
@@ -87,7 +72,7 @@ def process_exe(filepath: str):
 
     info = {}
     for line in out:
-        m = LINE_PATTERN.match(line)
-        info[m.group(1)] = m.group(2)
+        if match := LINE_PATTERN.match(line):
+            info[match.group(1)] = match.group(2)
 
     return info

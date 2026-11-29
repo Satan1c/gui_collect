@@ -3,7 +3,10 @@ import logging
 import tempfile
 import tkinter as tk
 import tkinter.ttk as ttk
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from queue import Empty, SimpleQueue
+from typing import Callable, TypeVar
 
 from gui_collect.backend.analysis import targeted_analysis
 from gui_collect.backend.config.Config import Config
@@ -17,6 +20,8 @@ from gui_collect.frontend.style import APP_STYLE
 
 logger = logging.getLogger()
 
+Result = TypeVar("Result")
+
 
 class App(tk.Tk):
     def __init__(self, *args, **kwargs):
@@ -24,6 +29,7 @@ class App(tk.Tk):
         self.config(*args, **kwargs)
         self.config(background=APP_STYLE["app_background"])
         self.state = State()
+        self._extraction_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="extraction")
 
         # idk if that's needed, seems to be overridden in main()
         version = "1.4.1"
@@ -36,6 +42,22 @@ class App(tk.Tk):
         self.grid_widgets()
 
         self.bind_class("Frame", "<Button-1>", lambda e: e.widget.focus_set())
+
+    def submit_extraction(
+        self, operation: Callable[[], Result], complete: Callable[[Future[Result]], None]
+    ) -> None:
+        future = self._extraction_worker.submit(operation)
+
+        def poll() -> None:
+            if future.done():
+                complete(future)
+            else:
+                self.after(25, poll)
+
+        self.after(25, poll)
+
+    def close_workers(self) -> None:
+        self._extraction_worker.shutdown(wait=True, cancel_futures=True)
 
     def configure_grid(self):
         self.grid_rowconfigure(0, weight=1)
@@ -56,7 +78,10 @@ class App(tk.Tk):
         )
 
         self.terminal = Terminal(parent=self.mt_paned_window)
-        logger.addHandler(get_terminal_logging_handler(self.terminal.print))
+        self._terminal_messages: SimpleQueue[str] = SimpleQueue()
+        self.terminal_handler = get_terminal_logging_handler(self._terminal_messages.put)
+        logger.addHandler(self.terminal_handler)
+        self.after(25, self._show_terminal_messages)
 
         self.main = Main(
             parent=self.mt_paned_window, active_page=self.state.active_page
@@ -65,6 +90,18 @@ class App(tk.Tk):
 
         self.mt_paned_window.add(self.main)
         self.mt_paned_window.add(self.terminal)
+
+    def _show_terminal_messages(self) -> None:
+        messages: list[str] = []
+        for _ in range(100):
+            try:
+                messages.append(self._terminal_messages.get_nowait())
+            except Empty:
+                break
+
+        if messages:
+            self.terminal.append_messages(messages)
+        self.after(25, self._show_terminal_messages)
 
     def grid_widgets(self):
         self.sidebar.grid(column=0, row=0, sticky="nsew")
@@ -141,8 +178,13 @@ def main():
         except:
             pass
         app.title(f"GUI Collect v{version}")
-        TextureManager(temp_dir)
+        textures = TextureManager(temp_dir, app)
 
-        app.mainloop()
+        try:
+            app.mainloop()
+        finally:
+            logger.removeHandler(app.terminal_handler)
+            textures.close()
+            app.close_workers()
     cfg.save_config()
     targeted_analysis.clear(emit_log=False)

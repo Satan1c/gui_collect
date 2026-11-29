@@ -21,9 +21,31 @@ def merge_buffers_binary(
 ) -> tuple[str, bytes]:
     merged_data, merged_format = _merge_buffer_data(buffers, buffer_formats)
     return (
-        construct_combined_buffer_header(merged_data, merged_format),
+        construct_combined_buffer_header(len(merged_data), merged_format),
         construct_combined_buffer_binary(merged_data, merged_format),
     )
+
+
+def interleave_binary_buffers(
+    buffers: Sequence[tuple[bytes, int, list[BufferElement]]], vertex_count: int
+) -> tuple[str, bytes]:
+    elements = [element for _, _, layout in buffers for element in layout]
+    header = construct_combined_buffer_header(vertex_count, elements)
+    if len(buffers) == 1:
+        return header, buffers[0][0]
+
+    stride = sum(width for _, width, _ in buffers)
+    result = bytearray(vertex_count * stride)
+    offset = 0
+    for data, width, _ in buffers:
+        source = memoryview(data)
+        for vertex in range(vertex_count):
+            start = vertex * stride + offset
+            source_start = vertex * width
+            result[start:start + width] = source[source_start:source_start + width]
+        offset += width
+
+    return header, bytes(result)
 
 
 def _merge_buffer_data(
@@ -49,14 +71,14 @@ def _merge_buffer_data(
 
 
 def construct_combined_buffer_header(
-    buffer_data: VertexBuffer, buffer_elements: list[BufferElement]
+    vertex_count: int, buffer_elements: list[BufferElement]
 ) -> str:
     stride = sum([element.ByteWidth for element in buffer_elements])
 
     vb_merged = "\n".join([
         "stride: {}".format(stride),
         "first vertex: 0",
-        "vertex count: {}".format(len(buffer_data)),
+        "vertex count: {}".format(vertex_count),
         "topology: trianglelist",
         "",
     ])
@@ -102,7 +124,7 @@ def construct_combined_buffer_binary(
 def construct_combined_buffer(
     buffer_data: VertexBuffer, buffer_elements: list[BufferElement]
 ) -> str:
-    vb_merged = construct_combined_buffer_header(buffer_data, buffer_elements)
+    vb_merged = construct_combined_buffer_header(len(buffer_data), buffer_elements)
 
     byte_offset = 0
     byte_offsets, element_names = [], []

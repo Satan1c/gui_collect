@@ -58,12 +58,9 @@ class TextureGridItem(tk.Canvas):
         self.invis_event_target = self.create_rectangle(
             0, 0, 272, 272, fill="", outline=""
         )
-        self.texture.async_read_format(callback=self.create_format_label)
         self.create_size_label()
 
-        TextureManager.get_instance().get_image(
-            self.texture, 256, callback=self.create_texture_image
-        )
+        self.preview_requested = False
 
         do_popup = self.create_context_menu()
 
@@ -134,24 +131,23 @@ class TextureGridItem(tk.Canvas):
 
         return do_popup
 
-    def create_format_label(self):
-        def helper_create_format_label():
-            format_text_tag = self.create_text(
-                11,
-                10,
-                anchor="nw",
-                font=("Arial", 8, "bold"),
-                fill="#e8eaed",
-                text=self.texture._format,
-            )
-            format_text_bg_tag = self.create_rectangle(
-                get_padded_bbox(self.bbox(format_text_tag), 2), fill="#222", outline=""
-            )
-            self.tag_lower(format_text_tag, self.invis_event_target)
-            self.tag_lower(format_text_bg_tag, format_text_tag)
+    def request_preview(self) -> None:
+        if self.preview_requested:
+            return
 
-        self.update_idletasks()
-        self.after_idle(helper_create_format_label)
+        self.preview_requested = True
+        TextureManager.get_instance().get_image(self.texture, 256, self.create_texture_image)
+
+    def create_format_label(self) -> None:
+        format_text_tag = self.create_text(
+            11, 10, anchor="nw", font=("Arial", 8, "bold"), fill="#e8eaed",
+            text=self.texture.pixel_format,
+        )
+        format_text_bg_tag = self.create_rectangle(
+            get_padded_bbox(self.bbox(format_text_tag), 2), fill="#222", outline=""
+        )
+        self.tag_lower(format_text_tag, self.invis_event_target)
+        self.tag_lower(format_text_bg_tag, format_text_tag)
 
     def create_size_label(self):
         size_text_tag = self.create_text(
@@ -175,7 +171,7 @@ class TextureGridItem(tk.Canvas):
             anchor="nw",
             font=("Arial", 8, "bold"),
             fill="#e8eaed",
-            text=f"{self.texture._width}x{self.texture._height}",
+            text="x".join(map(str, self.texture.dimensions)),
         )
         res_text_bg_tag = self.create_rectangle(
             get_padded_bbox(self.bbox(res_text_tag), 2), fill="#222", outline=""
@@ -183,23 +179,17 @@ class TextureGridItem(tk.Canvas):
         self.tag_lower(res_text_tag, self.invis_event_target)
         self.tag_lower(res_text_bg_tag, res_text_tag)
 
-    def create_texture_image(self, image, width, height):
-        def load_image(image, width, height):
-            self.create_resolution_label()
+    def create_texture_image(self, image: tk.PhotoImage, width: int, height: int) -> None:
+        if not self.winfo_exists():
+            return
 
-            self.image_width = width
-            self.image_height = height
-            self.img = self.create_image(
-                (272 - self.image_width) // 2,
-                (272 - self.image_height) // 2,
-                anchor="nw",
-                image=image,
-            )
-            self.tag_lower(self.img, self.inner_image_bg_tag)
-            self.tag_raise(self.img, self.inner_image_bg_tag)
-
-        self.update_idletasks()
-        self.after_idle(load_image, image, width, height)
+        self.preview_image = image
+        self.create_format_label()
+        self.create_resolution_label()
+        self.img = self.create_image(
+            (272 - width) // 2, (272 - height) // 2, anchor="nw", image=image
+        )
+        self.tag_raise(self.img, self.inner_image_bg_tag)
 
     def show_texture_type_picker(self, *args):
         self._texture_picker.unbind_keys()

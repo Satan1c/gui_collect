@@ -1,17 +1,22 @@
 import json
 import logging
+import re
 import shutil
 import time
 import traceback
 import struct
+from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Iterable, Optional, Sequence, TypedDict
 
 from gui_collect.backend.config.Config import Config
 from gui_collect.backend.utils.buffer_utils.buffer_decoder import (
     collect_binary_buffer_data,
+    get_byte_width,
 )
 from gui_collect.backend.utils.buffer_utils.buffer_encoder import (
+    interleave_binary_buffers,
     merge_buffers,
     merge_buffers_binary,
 )
@@ -42,7 +47,33 @@ from .structs import CollectionOptions, Component, ComponentTextures, ShapekeyOf
 logger = logging.getLogger(__name__)
 
 
-BufferReadResult = tuple[Optional[VertexBuffer], Optional[list[BufferElement]]]
+RAW_ATTRIBUTE = re.compile(
+    r"(?:(?:[RGBA]8)+|(?:[RGBA]16)+|(?:[RGBA]32)+)_(?:UINT|SINT)|(?:[RGBA]32)+_FLOAT"
+)
+
+
+@dataclass(frozen=True)
+class BufferInput:
+    path: Path
+    stride: int
+    elements: list[BufferElement]
+
+    @cached_property
+    def byte_size(self) -> int:
+        return self.path.stat().st_size
+
+    @property
+    def vertex_count(self) -> int:
+        return self.byte_size // self.stride
+
+    def can_copy_rows(self, vertex_count: int) -> bool:
+        return (
+            vertex_count > 0
+            and self.byte_size == vertex_count * self.stride
+            and sum(get_byte_width(element.Format) for element in self.elements) == self.stride
+            and all(RAW_ATTRIBUTE.fullmatch(element.Format) for element in self.elements)
+            and all(get_byte_width(element.Format) == element.ByteWidth for element in self.elements)
+        )
 
 
 class ShapekeyArguments(TypedDict, total=False):
@@ -112,14 +143,13 @@ class FrameAnalysis:
 
         return components
 
-    def get_position_data(
+    def _position_input(
         self,
         buffer_paths: list[Path],
         buffer_stride: Optional[int] = None,
-        shapekey_args: Optional[ShapekeyArguments] = None,
-    ) -> BufferReadResult:
+    ) -> Optional[BufferInput]:
         if len(buffer_paths) == 0:
-            return None, None
+            return None
 
         if buffer_stride is None:
             buffer_elements = POSITION_FMT
@@ -143,75 +173,36 @@ class FrameAnalysis:
         if buffer_stride is None:
             raise InvalidTextBufferException("Position buffer stride is unavailable")
 
-        buffer_path = buffer_paths[0].with_suffix(".buf")
-        buffer_formats = [element.Format for element in buffer_elements]
-        buffer = collect_binary_buffer_data(
-            buffer_path, buffer_formats, buffer_stride, **(shapekey_args or {})
+        return BufferInput(buffer_paths[0].with_suffix(".buf"), buffer_stride, buffer_elements)
+
+    def _blend_input(
+        self, path: Optional[Path], expected_vertex_count: int
+    ) -> Optional[BufferInput]:
+        if path is None:
+            return None
+
+        buffer_path = path.with_suffix(".buf")
+        size = buffer_path.stat().st_size
+        formats = [(32, BLEND_4VGX_FMT), (16, BLEND_2VGX_FMT), (4, BLEND_1VGX_FMT)]
+        stride, elements = next(
+            (layout for layout in formats if size // layout[0] == expected_vertex_count),
+            formats[-1],
         )
+        return BufferInput(buffer_path, stride, elements)
 
-        return buffer, buffer_elements
-
-    def get_blend_data(
-        self, buffer_paths: list[Path], expected_vertex_count: int
-    ) -> BufferReadResult:
-        if len(buffer_paths) == 0:
-            return None, None
-        logger.debug(
-            f"Attempting blend data extraction expecting vertex count = {expected_vertex_count}"
-        )
-        for buffer_stride, buffer_elements in [
-            (32, BLEND_4VGX_FMT),
-            (16, BLEND_2VGX_FMT),
-            (4, BLEND_1VGX_FMT),
-        ]:
-            buffer_path = buffer_paths[0].with_suffix(".buf")
-            buffer_formats = [element.Format for element in buffer_elements]
-            buffer = collect_binary_buffer_data(
-                buffer_path, buffer_formats, buffer_stride
-            )
-
-            logger.debug(
-                f"\tGot {len(buffer)} vertex count with buffer stride = {buffer_stride}"
-            )
-            if len(buffer) == expected_vertex_count:
-                break
-
-        return buffer, buffer_elements
-
-    def get_texcoord_data(self, buffer_paths: list[Path]) -> BufferReadResult:
-        if len(buffer_paths) == 0:
-            return None, None
+    def _texcoord_input(self, buffer_paths: list[Path]) -> Optional[BufferInput]:
+        if not buffer_paths:
+            return None
 
         try:
-            buffer_stride, buffer_elements = get_buffer_elements(buffer_paths)
+            stride, elements = get_buffer_elements(buffer_paths)
         except InvalidTextBufferException:
-            logger.warning(f"WARNING: SKIPPING Invalid TEXCOORD text buffer!")
-            for p in buffer_paths:
-                logger.warning(f"%s", p.name, extra={"TIMESTAMP": False})
-            return None, None
-        else:
-            buffer_path = buffer_paths[0].with_suffix(".buf")
-            buffer_formats = [element.Format for element in buffer_elements]
-            buffer = collect_binary_buffer_data(
-                buffer_path, buffer_formats, buffer_stride
-            )
+            logger.warning("WARNING: SKIPPING Invalid TEXCOORD text buffer!")
+            for path in buffer_paths:
+                logger.warning("%s", path.name, extra={"TIMESTAMP": False})
+            return None
 
-            return buffer, buffer_elements
-
-    def get_sk_data(self, buffer_paths: list[Path]) -> BufferReadResult:
-        if len(buffer_paths) == 0:
-            return None, None
-
-        buffer_stride = 40
-        buffer_elements = SKDELTAS_FMT
-
-        buffer_path = buffer_paths[0].with_suffix(".buf")
-        buffer_formats = [element.Format for element in buffer_elements]
-        buffer = collect_binary_buffer_data(
-            buffer_path, buffer_formats, buffer_stride
-        )
-
-        return buffer, buffer_elements
+        return BufferInput(buffer_paths[0].with_suffix(".buf"), stride, elements)
 
     def get_sk_offsets(self, shapekey_buffer_path: Path) -> list[ShapekeyOffset]:
         record_format = "<I9f"
@@ -338,7 +329,6 @@ class FrameAnalysis:
             if component.position_path
             else component.backup_position_paths
         )
-        blend_paths = [component.blend_path] if component.blend_path else []
         texcoord_paths = (
             [component.texcoord_path]
             if component.texcoord_path
@@ -350,61 +340,50 @@ class FrameAnalysis:
                 component.position_path, component.blend_path
             )
 
-        position_data, position_elements = self.get_position_data(
-            position_paths or [],
-            position_stride,
-            {
+        position = self._position_input(position_paths or [], position_stride)
+        blend = self._blend_input(
+            component.blend_path, position.vertex_count if position else 0
+        )
+        texcoord = self._texcoord_input(texcoord_paths or [])
+
+        if metadata is not None:
+            if not position or not position.vertex_count:
+                metadata.position_vb = ""
+            if not blend or not blend.vertex_count:
+                metadata.blend_vb = ""
+            if not texcoord or not texcoord.vertex_count:
+                metadata.texcoord_vb = ""
+
+        shapekey_args: ShapekeyArguments = {}
+        if component.shapekey_buffer_path and component.shapekey_cb_paths:
+            shapekey_args = {
                 "shapekey_buffer_path": component.shapekey_buffer_path,
                 "shapekey_cb_paths": component.shapekey_cb_paths,
             }
-            if component.shapekey_buffer_path and component.shapekey_cb_paths
-            else {},
-        )
-        blend_data, blend_elements = self.get_blend_data(
-            blend_paths, len(position_data or [])
-        )
-        texcoord_data, texcoord_elements = self.get_texcoord_data(texcoord_paths or [])
-
-        if metadata is not None:
-            if not position_data:
-                metadata.position_vb = ""
-            if not blend_data:
-                metadata.blend_vb = ""
-            if not texcoord_data:
-                metadata.texcoord_vb = ""
-
-        buffers: list[VertexBuffer] = []
-        elements: list[list[BufferElement]] = []
-        for data, layout in (
-            (position_data, position_elements),
-            (blend_data, blend_elements),
-            (texcoord_data, texcoord_elements),
-        ):
-            if data and layout:
-                buffers.append(data)
-                elements.append(layout)
 
         logger.info(
             "Constructing combined buffer for [%s] - %s",
             component.ib_hash,
             component.name,
         )
-        vb_merged, vb_binary = None, None
-        if buffers:
-            if binary_export:
-                vb_merged, vb_binary = merge_buffers_binary(buffers, elements)
-            else:
-                vb_merged = merge_buffers(buffers, elements)
+        vb_merged, vb_binary = _build_vertex_buffer(
+            [source for source in (position, blend, texcoord) if source],
+            position,
+            shapekey_args,
+            binary_export,
+        )
 
         sk_offsets: list[ShapekeyOffset] = []
         if component.shapekey_buffer_path:
-            sk_data, sk_elements = self.get_sk_data([component.shapekey_buffer_path])
             sk_offsets = self.get_sk_offsets(component.shapekey_buffer_path)
-            sk_buffer = (
-                merge_buffers([sk_data], [sk_elements])
-                if sk_data and sk_elements and not binary_export
-                else None
-            )
+            sk_buffer = None
+            if not binary_export:
+                sk_input = BufferInput(
+                    component.shapekey_buffer_path.with_suffix(".buf"), 40, SKDELTAS_FMT
+                )
+                sk_data = _decode_vertex_buffer(sk_input)
+                if sk_data:
+                    sk_buffer = merge_buffers([sk_data], [SKDELTAS_FMT])
             write_component_sk_buffer(
                 export_name,
                 extract_path,
@@ -416,6 +395,49 @@ class FrameAnalysis:
             )
 
         return vb_merged, vb_binary, sk_offsets
+
+
+def _decode_vertex_buffer(
+    source: BufferInput, shapekey_args: Optional[ShapekeyArguments] = None
+) -> VertexBuffer:
+    return collect_binary_buffer_data(
+        source.path, [element.Format for element in source.elements],
+        source.stride, **(shapekey_args or {}),
+    )
+
+
+def _build_vertex_buffer(
+    inputs: list[BufferInput],
+    position: Optional[BufferInput],
+    shapekey_args: ShapekeyArguments,
+    binary_export: bool,
+) -> tuple[Optional[str], Optional[bytes]]:
+    if not inputs:
+        return None, None
+
+    vertex_count = inputs[0].vertex_count
+    if binary_export and not shapekey_args and all(
+        source.can_copy_rows(vertex_count) for source in inputs
+    ):
+        raw_buffers = [
+            (source.path.read_bytes(), source.stride, source.elements) for source in inputs
+        ]
+        if all(len(data) == vertex_count * stride for data, stride, _ in raw_buffers):
+            return interleave_binary_buffers(raw_buffers, vertex_count)
+
+    buffers: list[VertexBuffer] = []
+    layouts: list[list[BufferElement]] = []
+    for source in inputs:
+        data = _decode_vertex_buffer(source, shapekey_args if source is position else None)
+        if data and source.elements:
+            buffers.append(data)
+            layouts.append(source.elements)
+
+    if not buffers:
+        return None, None
+    if binary_export:
+        return merge_buffers_binary(buffers, layouts)
+    return merge_buffers(buffers, layouts), None
 
 
 def _infer_position_stride(position_path: Path, blend_path: Path) -> int:

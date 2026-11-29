@@ -1,16 +1,64 @@
 import struct
 import logging
-import threading
+import subprocess
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
-from typing import Optional, TypedDict
-from os.path import getsize
+from typing import Optional, TypedDict, Union
 
-from gui_collect.backend.utils.texture_utils.texdiag_helper import get_texdiag_info
+from gui_collect.backend.utils.texture_utils.texdiag_helper import (
+    get_texdiag_info,
+    process_PIL,
+)
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class TextureSource:
+    path: Path
+    _metadata: Optional[dict[str, str]] = field(default=None, init=False, repr=False)
+
+    @cached_property
+    def size(self) -> int:
+        try:
+            return self.path.stat().st_size
+        except OSError:
+            return 0
+
+    @cached_property
+    def dimensions(self) -> tuple[int, int]:
+        try:
+            width, height = read_width_height(self.path)
+            if width > 0 and height > 0:
+                return width, height
+        except (ValueError, OSError, struct.error):
+            pass
+
+        try:
+            metadata = process_PIL(str(self.path))
+            return int(metadata["width"]), int(metadata["height"])
+        except (ImportError, OSError, SyntaxError, ValueError, NotImplementedError):
+            return 1, 1
+
+    @property
+    def pixel_format(self) -> str:
+        return (self._metadata or {}).get("format", "???")
+
+    def load_metadata(self) -> dict[str, str]:
+        if self._metadata is None:
+            try:
+                self._metadata = get_texdiag_info(str(self.path))
+            except (
+                ImportError, OSError, SyntaxError, ValueError, NotImplementedError,
+                KeyError, ZeroDivisionError, subprocess.SubprocessError,
+            ):
+                logger.debug("Could not read texture metadata for %s", self.path, exc_info=True)
+                self._metadata = {}
+
+        return self._metadata
 
 
 class Texture:
@@ -18,223 +66,76 @@ class Texture:
         self,
         filepath: Path,
         *,
-        texture_slot: int,
+        texture_slot: Union[str, int],
         texture_hash: str,
-        texture_format: str = None,
+        texture_format: Optional[str] = None,
         contamination: str,
         extension: str,
         bleed: bool,
-    ):
-        self.path: Path = filepath
+        source: Optional[TextureSource] = None,
+    ) -> None:
+        self.source = source if source is not None else TextureSource(filepath)
+        self.path = filepath
+        self.slot = int(texture_slot)
+        self.hash = texture_hash
+        self.contamination = contamination
+        self.extension = extension
+        self.bleed = bleed
+        self._logged_format = texture_format
 
-        try:
-            self.slot = int(texture_slot)
-        except:
-            self.slot = None
+    @property
+    def pixel_format(self) -> str:
+        return self._logged_format or self.source.pixel_format
 
-        self.hash: str = texture_hash
-        self.contamination: str = contamination
-        self.extension: str = extension
-        self.bleed: bool = bleed
+    def load_format(self) -> None:
+        if not self._logged_format:
+            self.source.load_metadata()
 
-        self._read_lock = threading.Lock()
-        self._read_thread = None
-        self._read_callbacks = []
-        self._width: int = None
-        self._height: int = None
+    @property
+    def dimensions(self) -> tuple[int, int]:
+        return self.source.dimensions
 
-        self._format: str = None if not texture_format else texture_format
-        self._read_format_lock = threading.Lock()
-        self._read_format_thread = None
-        self._read_format_callbacks = []
+    def is_contaminated(self) -> bool:
+        return bool(self.contamination)
 
-        self._pow_2 = None
-        self._size = None
-        self.async_read_format(blocking=True)
-        self.async_read_width_height(blocking=True)
+    def is_power_of_two(self) -> bool:
+        return all(is_power_of_two(side) for side in self.dimensions)
 
-    def async_read_format(self, callback=None, *, blocking=False):
-        if not callback and not blocking:
-            raise Exception()
-
-        if self._format:
-            if callback:
-                return callback()
-            return
-
-        def run_in_thread():
-            try:
-                texdiag_info = get_texdiag_info(str(self.path.absolute()))
-                _format = texdiag_info["format"]
-                # might as well set _width and _height to cause
-                # async_read_width_height to return immediately
-                # if [blocking] async_read_format has been called
-                # before it
-                _width = int(texdiag_info["width"])
-                _height = int(texdiag_info["height"])
-            except ZeroDivisionError:
-                _format = "???"
-                _width = 1
-                _height = 1
-
-            self._read_format_lock.acquire()
-            self._read_format_thread = None
-            self._format = _format
-            self._width = _width
-            self._height = _height
-            callbacks = [*self._read_format_callbacks]
-            self._read_format_callbacks = []
-            self._read_format_lock.release()
-
-            for callback in callbacks:
-                callback()
-
-        self._read_format_lock.acquire()
-        if self._format:
-            self._read_format_lock.release()
-            if callback:
-                return callback()
-            return
-
-        if not self._read_format_thread:
-            if callback:
-                self._read_format_callbacks.append(callback)
-            self._read_format_thread = threading.Thread(target=run_in_thread, args=())
-            self._read_format_thread.start()
-        self._read_format_lock.release()
-
-        if callback is None:
-            self._read_format_thread.join()
-            return
-
-    def async_read_width_height(self, callback=None, *, blocking=False):
-        if not callback and not blocking:
-            raise Exception()
-
-        if self._width and self._height:
-            if callback:
-                return callback(self._width, self._height)
-            return self._width, self._height
-        if self.extension not in ["jpg", "dds"]:
-            print(f"Reading width/height from {str(self.path.name)} is unsupported.")
-            if callback:
-                callback(1, 1)
-            return 1, 1
-
-        def run_in_thread():
-            try:
-                _width, _height = read_width_height(self.path)
-            except:
-                print(f"Failed to read width/height from {str(self.path.name)}.")
-                _width, _height = 1, 1
-
-            self._read_lock.acquire()
-            self._read_thread = None
-            self._width, self._height = _width, _height
-            callbacks = [*self._read_callbacks]
-            self._read_callbacks = []
-            self._read_lock.release()
-
-            for callback in callbacks:
-                callback(self._width, self._height)
-
-        self._read_lock.acquire()
-        if self._width and self._height:
-            self._read_lock.release()
-            if callback:
-                return callback(self._width, self._height)
-            return self._width, self._height
-
-        if not self._read_thread:
-            if callback:
-                self._read_callbacks.append(callback)
-            self._read_thread = threading.Thread(target=run_in_thread, args=())
-            self._read_thread.start()
-        self._read_lock.release()
-
-        if callback is None:
-            self._read_thread.join()
-            return self._width, self._height
-
-    def is_contaminated(self):
-        return self.contamination is not None
-
-    def is_power_of_two(self):
-        if not self._width or not self._height:
-            raise Exception("Texture has not been read yet!")
-        if self._pow_2 is not None:
-            return self._pow_2
-
-        self._pow_2 = is_power_of_two(self._width) and is_power_of_two(self._height)
-        return self._pow_2
-
-    def get_size(self):
-        """
-        returns size of file in bytes
-        """
-        if self._size is not None:
-            return self._size
-        self._size = getsize(self.path)
-        return self._size
+    def get_size(self) -> int:
+        return self.source.size
 
 
 def is_power_of_two(n):
     return (n != 0) and (n & (n - 1) == 0)
 
 
-def read_width_height(image_path):
-    width, height = -1, -1
-    with open(image_path, "rb", buffering=20) as f:
-        magic_dword = bytes.hex(f.read(4))
+def read_width_height(image_path: Path) -> tuple[int, int]:
+    with image_path.open("rb") as image:
+        signature = image.read(4)
+        if signature == b"DDS ":
+            size, flags, height, width = struct.unpack("<4I", image.read(16))
+            if size != 124 or flags & 7 != 7:
+                raise ValueError("Invalid DDS header")
+            return width, height
 
-        # DDS Magic DWORD
-        # https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dx-graphics-dds-pguide
-        # https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dds-header
-        if magic_dword == "44445320":
-            # Size of structure. This member must be set to 124.
-            dwSize = struct.unpack("<I", f.read(4))[0]
-            if dwSize != 124:
-                raise Exception("\tInvalid DDS File. Invalid structure size.")
+        if signature.startswith(b"\xff\xd8"):
+            image.seek(2)
+            while image.read(1) == b"\xff":
+                marker = image.read(1)
+                while marker == b"\xff":
+                    marker = image.read(1)
 
-            # Flags to indicate which members contain valid data.
-            dwFlags = int.from_bytes(f.read(4), byteorder="little")
-
-            # Required in every .dds file.
-            DDSD_CAPS_FLAG = (dwFlags & 0x1) >> 0
-            DDSD_HEIGHT_FLAG = (dwFlags & 0x2) >> 1
-            DDSD_WIDTH_FLAG = (dwFlags & 0x4) >> 2
-            if not (DDSD_CAPS_FLAG & DDSD_HEIGHT_FLAG & DDSD_WIDTH_FLAG):
-                raise Exception("\tInvalid DDS File. Invalid flags.")
-
-            height, width = struct.unpack("<II", f.read(8))
-
-        # JPG Magic DWORD
-        # https://github.com/scardine/image_size
-        # yoinked from `get_image_size.py` [MIT License]
-        elif magic_dword == "ffd8ffe0":
-            f.seek(0)
-            f.read(2)
-            b = f.read(1)
-            while b and ord(b) != 0xDA:
-                while ord(b) != 0xFF:
-                    b = f.read(1)
-                while ord(b) == 0xFF:
-                    b = f.read(1)
-                if ord(b) >= 0xC0 and ord(b) <= 0xC3:
-                    f.read(3)
-                    h, w = struct.unpack(">HH", f.read(4))
+                if not marker or marker in (b"\xd9", b"\xda"):
                     break
-                else:
-                    f.read(int(struct.unpack(">H", f.read(2))[0]) - 2)
-                b = f.read(1)
-            width, height = int(w), int(h)
+                length, = struct.unpack(">H", image.read(2))
+                if length < 2:
+                    break
+                if marker[0] in (0xC0, 0xC1, 0xC2, 0xC3):
+                    _, height, width = struct.unpack(">BHH", image.read(5))
+                    return width, height
+                image.seek(length - 2, 1)
 
-        # Unknown DWORD
-        else:
-            # TODO
-            raise Exception("Unimplemented")
-
-    return (width, height)
+    raise ValueError("Image has no supported dimension header")
 
 
 @dataclass

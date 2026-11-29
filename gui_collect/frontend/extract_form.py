@@ -1,8 +1,8 @@
 import time
 import logging
-import traceback
 import tkinter as tk
 
+from concurrent.futures import Future
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -45,6 +45,7 @@ class ExtractForm(tk.Frame):
         self.config(bg="#111")
         self.parent = parent
         self.variant = variant
+        self._extraction_active = False
 
         self.accent_color = GAME_ACCENT_MAPPING[self.variant.value]
 
@@ -395,8 +396,10 @@ class ExtractForm(tk.Frame):
         targeted_analysis.clear()
 
     def start_extraction(self) -> None:
-        st = time.time()
+        if self._extraction_active:
+            return
 
+        started_at = time.monotonic()
         inputs = self.collect_input()
         if inputs is None or not inputs.hashes:
             logger.error("Frame Analysis Aborted! No valid hashes provided.")
@@ -414,27 +417,51 @@ class ExtractForm(tk.Frame):
             )
             return
 
-        frame_analysis = FrameAnalysis(inputs.path)
-        self.state.set_var(State.K.FRAME_ANALYSIS, frame_analysis)
-        extracted_components = frame_analysis.extract(
-            inputs.hashes,
-            inputs.component_names,
-            inputs.options,
-            game=self.variant.value,
-            reverse_shapekeys=(
-                self.cfg.data.reverse_shapekeys_hsr
-                if self.variant.value == "hsr"
-                else self.cfg.data.reverse_shapekeys_zzz
-                if self.variant.value == "zzz"
-                else False
-            ),
+        game = self.variant.value
+        reverse_shapekeys = (
+            self.cfg.data.reverse_shapekeys_hsr
+            if game == "hsr"
+            else self.cfg.data.reverse_shapekeys_zzz if game == "zzz" else False
         )
-        if extracted_components is None:
-            logger.error("Frame Analysis Failed!")
-            return
 
-        # Create list with indices of components that need their textures to be selected in the texture picker
-        # The other components should not show up in the texture picker, but should still be exported
+        def analyze() -> tuple[FrameAnalysis, Optional[list[Component]]]:
+            frame = FrameAnalysis(inputs.path)
+            components = frame.extract(
+                inputs.hashes,
+                inputs.component_names,
+                inputs.options,
+                game=game,
+                reverse_shapekeys=reverse_shapekeys,
+            )
+            return frame, components
+
+        self._extraction_active = True
+        self.state.lock_sidebar()
+        self.winfo_toplevel().submit_extraction(
+            analyze, lambda future: self._analysis_complete(inputs.name, started_at, future)
+        )
+
+    def _analysis_complete(
+        self,
+        name: str,
+        started_at: float,
+        future: Future[tuple[FrameAnalysis, Optional[list[Component]]]],
+    ) -> None:
+        try:
+            frame_analysis, components = future.result()
+            if components is None:
+                self._end_extraction()
+                return
+
+            self.state.set_var(State.K.FRAME_ANALYSIS, frame_analysis)
+            self._select_extraction_textures(name, started_at, components)
+        except Exception:
+            logger.exception("Frame Analysis Failed!")
+            self._end_extraction()
+
+    def _select_extraction_textures(
+        self, name: str, started_at: float, extracted_components: list[Component]
+    ) -> None:
         textures_component_idx = [
             idx
             for idx, extracted_component in enumerate(extracted_components)
@@ -442,21 +469,18 @@ class ExtractForm(tk.Frame):
             or extracted_component.options["collect_texture_hashes"]
         ]
 
-        if len(textures_component_idx) > 0:
-            self.state.lock_sidebar()
+        if textures_component_idx:
             self.parent.texture_picker.load(
-                inputs.name,
+                name,
                 extracted_components,
                 textures_component_idx,
                 finish_extraction_callback=self.finish_extraction,
             )
-            self.parent.texture_picker.focus_set()
-            self.update_idletasks()
             self.parent.show_texture_picker()
-            self.update_idletasks()
-            logger.info("Ready {:.3}s".format(time.time() - st))
+            self.parent.texture_picker.focus_set()
+            logger.info("Ready %.3fs", time.monotonic() - started_at)
         else:
-            self.finish_extraction(inputs.name, extracted_components)
+            self.finish_extraction(name, extracted_components)
 
     def finish_extraction(
         self,
@@ -464,25 +488,30 @@ class ExtractForm(tk.Frame):
         extracted_components: list[Component],
         collected_textures: Optional[list[ComponentTextures]] = None,
     ) -> None:
+        frame = self.state.get_var(State.K.FRAME_ANALYSIS)
+        game = self.variant.value
+
+        def export() -> bool:
+            frame.export(extract_name, extracted_components, collected_textures, game=game)
+            return not frame.path.exists()
+
+        self.winfo_toplevel().submit_extraction(export, self._export_complete)
+
+    def _export_complete(self, future: Future[bool]) -> None:
         try:
-            frame_analysis = self.state.get_var(State.K.FRAME_ANALYSIS)
-            frame_analysis.export(
-                extract_name,
-                extracted_components,
-                collected_textures,
-                game=self.variant.value,
-            )
-            if not frame_analysis.path.exists():
+            if future.result():
                 self.parent.address_frame.load_latest_frame_analysis()
+        except Exception:
+            logger.exception("Frame Analysis Failed!")
+        finally:
+            self._end_extraction()
+
+    def _end_extraction(self) -> None:
+        if self.state.has_var(State.K.FRAME_ANALYSIS):
             self.state.del_var(State.K.FRAME_ANALYSIS)
-
-        except Exception as X:
-            logger.error("%s", X)
-            logger.error("%s", traceback.format_exc())
-            logger.error("Frame Analysis Failed!")
-
+        self._extraction_active = False
         self.state.unlock_sidebar()
 
-    def cancel_extraction(self):
+    def cancel_extraction(self) -> None:
         logger.warning("Frame Analysis Canceled.")
-        self.state.unlock_sidebar()
+        self._end_extraction()
