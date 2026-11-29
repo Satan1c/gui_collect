@@ -6,14 +6,16 @@ on:
       - satan1c
     tags:
       - 'v*-satan1c.*'
-      - '!v1.4.2-satan1c.2'
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: ubuntu-24.04
+  smoke:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -23,10 +25,45 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install -r requirements.txt
       - run: python -m compileall -q gui_collect collect.py
+      - name: Verify texture preview backends
+        shell: bash
+        run: |
+          python - <<'PY'
+          import sys
+          from io import BytesIO
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from unittest.mock import patch
+
+          from PIL import Image
+
+          from gui_collect.backend.analysis.structs import Texture
+          from gui_collect.backend.utils.texture_utils import preview
+
+          def verify(result):
+              data, width, height = result
+              assert (width, height) == (32, 16)
+              with Image.open(BytesIO(data)) as image:
+                  assert image.size == (32, 16)
+
+          with TemporaryDirectory() as directory:
+              root = Path(directory)
+              path = root / "sample.jpg"
+              Image.new("RGB", (8, 4), (0, 127, 255)).save(path)
+              texture = Texture(
+                  path, texture_slot=0, texture_hash="01234567",
+                  texture_format="JPEG", contamination="", extension="jpg", bleed=False,
+              )
+              with patch.object(preview, "_directx_preview", side_effect=AssertionError):
+                  verify(preview.read_preview(texture, 32, root))
+              if sys.platform == "win32":
+                  with patch.object(preview, "_pillow_preview", side_effect=ImportError):
+                      verify(preview.read_preview(texture, 32, root))
+          PY
 
   publish:
     if: github.ref_type == 'tag'
-    needs: test
+    needs: smoke
     runs-on: ubuntu-24.04
     permissions:
       contents: write
