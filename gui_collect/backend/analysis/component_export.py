@@ -1,7 +1,7 @@
 import logging
 import shutil
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from gui_collect.backend.utils.buffer_utils.buffer_encoder import construct_ib_binary
 from gui_collect.backend.utils.buffer_utils.buffer_reader import read_ib_header
@@ -9,7 +9,6 @@ from gui_collect.backend.utils.buffer_utils.buffer_reader import read_ib_header
 from .structs import Component, ComponentTextures, ShapekeyOffset
 
 logger = logging.getLogger(__name__)
-
 
 def write_component_buffers(
     export_name: str,
@@ -19,58 +18,56 @@ def write_component_buffers(
     vb_binary: Optional[bytes] = None,
     sk_offsets: Optional[list[ShapekeyOffset]] = None,
 ) -> None:
+    component_prefix = export_name + component.name
     if vb_binary is not None:
         _write_component_binary_buffers(
-            export_name, path, component, vb_merged, vb_binary, sk_offsets
+            component_prefix, path, component, vb_merged, vb_binary, sk_offsets
         )
         return
-
-    object_classification = component.object_classification
 
     # All parts share the same vertex data. Write it once and copy it for each part.
     main_vb0_file_path = None
 
-    for i, ib_path in enumerate(component.ib_paths):
-        prefix = export_name + component.name + object_classification[i]
-        vb0_file_name = "{}-vb0={}".format(
-            prefix,
-            component.position_hash or component.draw_hash,
-        )
-        ib_file_name = "{}-ib={}".format(prefix, component.ib_hash)
-
-        vb0_file_path = path / (vb0_file_name + ".txt")
+    vb_hash = component.position_hash or component.draw_hash
+    for prefix, ib_path in _index_parts(component_prefix, component):
+        vb0_file_path = path / f"{prefix}-vb0={vb_hash}.txt"
         if not main_vb0_file_path:
             vb0_file_path.write_text(vb_merged)
             main_vb0_file_path = vb0_file_path
         else:
             shutil.copyfile(main_vb0_file_path, vb0_file_path)
 
-        ib_file_path = path / (ib_file_name + ".txt")
+        ib_file_path = path / f"{prefix}-ib={component.ib_hash}.txt"
         shutil.copyfile(ib_path, ib_file_path)
 
 
+def _index_parts(
+    component_prefix: str, component: Component
+) -> Iterator[tuple[str, Path]]:
+    for i, ib_path in enumerate(component.ib_paths):
+        yield component_prefix + component.object_classification[i], ib_path
+
+
 def _write_component_binary_buffers(
-    export_name: str,
+    component_prefix: str,
     path: Path,
     component: Component,
     vb_header: str,
     vb_binary: bytes,
     sk_offsets: Optional[list[ShapekeyOffset]],
 ) -> None:
-    prefix = export_name + component.name
-    (path / (prefix + "-vb.buf")).write_bytes(vb_binary)
+    (path / f"{component_prefix}-vb.buf").write_bytes(vb_binary)
 
     # Match each index header to its part buffer in classification order.
     ib_headers: list[str] = []
-    for i, ib_path in enumerate(component.ib_paths):
-        classification = component.object_classification[i]
+    for prefix, ib_path in _index_parts(component_prefix, component):
         ib_header, header_data, index_data_start_pos = read_ib_header(ib_path)
         ib_headers.append(ib_header)
 
-        ib_output = path / f"{prefix}{classification}-ib={component.ib_hash}.buf"
+        ib_output = path / f"{prefix}-ib.buf"
         _write_part_index_buffer(ib_output, ib_path, header_data, index_data_start_pos)
 
-    (path / (prefix + ".fmt")).write_text(
+    (path / f"{component_prefix}.fmt").write_text(
         "".join(ib_headers) + _sk_header(sk_offsets) + vb_header
     )
 
