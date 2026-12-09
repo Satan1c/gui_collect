@@ -26,6 +26,7 @@ class LogAnalysis:
         self._shader_hashes: dict[tuple[str, str], str] = {}
         self._index_draws()
 
+        self._texture_dhashes = self._index_texture_dhashes()
         self._texture_sources: dict[Path, TextureSource] = {}
         self._directory_textures: Optional[dict[str, list[tuple[Path, re.Match[str]]]]] = None
 
@@ -98,6 +99,26 @@ class LogAnalysis:
 
     def guess_hash_type(self, target_hash: str) -> Optional[BufferType]:
         return self._hash_types.get(target_hash)
+
+    def _index_texture_dhashes(self) -> dict[str, str]:
+        by_hash: dict[str, set[str]] = defaultdict(set)
+        contaminated_hashes: set[str] = set()
+        for draw in (self.log_data or {}).values():
+            for (_, texture_hash), dhash in draw.get("texture_dhashes", {}).items():
+                by_hash[texture_hash].add(dhash)
+
+            contaminated_hashes.update(
+                info["texture_hash"]
+                for info in draw.get("textures", {}).values()
+                if info["contamination"]
+            )
+
+        # A contaminated dump can retain its resource hash after its contents change.
+        return {
+            texture_hash: next(iter(values))
+            for texture_hash, values in by_hash.items()
+            if len(values) == 1 and texture_hash not in contaminated_hashes
+        }
 
     def get_relevant_ids(self, target_hash: str, target_hash_type: BufferType) -> list[str]:
         if target_hash_type not in (BufferType.IB, BufferType.Draw_VB, BufferType.Blend_VB):
@@ -591,8 +612,13 @@ class LogAnalysis:
         if path not in self._texture_sources:
             self._texture_sources[path] = TextureSource(path)
 
-        key = (int(info["texture_slot"]), info["texture_hash"].lower())
-        return Texture(path, source=self._texture_sources[path], dhash=dhashes.get(key), **info)
+        texture_hash = info["texture_hash"].lower()
+        key = (int(info["texture_slot"]), texture_hash)
+        dhash = dhashes.get(key)
+        if dhash is None and not info["contamination"]:
+            dhash = self._texture_dhashes.get(texture_hash)
+
+        return Texture(path, source=self._texture_sources[path], dhash=dhash, **info)
 
     def _textures_from_directory(self, draw_id: str, draw: dict) -> dict[Path, dict]:
         if self._directory_textures is None:

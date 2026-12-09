@@ -106,14 +106,16 @@ def _texture_metadata(textures: ComponentTextures) -> dict[str, dict[str, str]]:
     result: dict[str, dict[str, str]] = {}
     for selections in textures.values():
         for texture, _ in selections:
-            if not texture.dhash or texture.hash in result:
+            metadata = result.setdefault(texture.hash, {})
+            if texture.dhash:
+                metadata.setdefault("dhash", texture.dhash)
+
+            if "format" in metadata:
                 continue
 
-            metadata = {"dhash": texture.dhash}
             texture.load_format()
             pixel_format = texture.pixel_format
             if pixel_format and pixel_format != "???":
                 metadata["format"] = pixel_format
-            result[texture.hash] = metadata
 
     return result
