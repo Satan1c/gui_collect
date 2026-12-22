@@ -36,7 +36,9 @@ class EntryWithPlaceholder(tk.Entry):
             self["fg"] = self.default_fg_color
 
     def focus_out(self, e):
-        if not self.get():
+        # Not self.get(), which is empty for a placeholder already there:
+        # it would be inserted twice.
+        if not tk.Entry.get(self):
             self.put_placeholder()
 
     def get(self):

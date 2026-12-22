@@ -5,6 +5,7 @@ from typing import Literal
 
 from gui_collect.backend.config.Config import Config
 from gui_collect.frontend.install_connector_window import open_install_connector_window
+from ..preset_editor import open_preset_editor
 from ..state import State
 from ..style import darker, GAME_ACCENT_MAPPING
 from ..xtk.CompactCheckbox import CompactCheckbox
@@ -295,6 +296,7 @@ class SettingsRouter(ScrollableFrame):
             accent_color=accent_color,
             cfg_key_dir=["game", "zzz", "multi_texture_select_options"],
         )
+        self.create_texture_presets_entry("zzz", accent_color)
 
     def create_widgets_hsr(self):
         accent_color = GAME_ACCENT_MAPPING["hsr"]
@@ -308,6 +310,7 @@ class SettingsRouter(ScrollableFrame):
             accent_color=accent_color,
             cfg_key_dir=["game", "hsr", "multi_texture_select_options"],
         )
+        self.create_texture_presets_entry("hsr", accent_color)
 
     def create_widgets_gi(self):
         accent_color = GAME_ACCENT_MAPPING["gi"]
@@ -315,6 +318,7 @@ class SettingsRouter(ScrollableFrame):
             accent_color=accent_color,
             cfg_key_dir=["game", "gi", "multi_texture_select_options"],
         )
+        self.create_texture_presets_entry("gi", accent_color)
 
     def create_widgets_hi3(self):
         accent_color = GAME_ACCENT_MAPPING["hi3"]
@@ -322,6 +326,24 @@ class SettingsRouter(ScrollableFrame):
             accent_color=accent_color,
             cfg_key_dir=["game", "hi3", "multi_texture_select_options"],
         )
+        self.create_texture_presets_entry("hi3", accent_color)
+
+    def create_texture_presets_entry(self, game: str, accent_color: str):
+        button = FlatButton(
+            self.frame,
+            text="Texture presets",
+            anchor="w",
+            bg="#222",
+            fg="#CCC",
+            hover_bg="#333",
+            hover_fg=accent_color,
+            padx=8,
+            pady=8,
+            on_click=lambda _: open_preset_editor(
+                self.winfo_toplevel(), game, accent_color
+            ),
+        )
+        button.grid(sticky="nsew", pady=(8, 0))
 
     def create_checkbox(
         self,

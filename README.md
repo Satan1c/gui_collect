@@ -14,6 +14,29 @@ Used to extract model data from 3dmigoto generated frame dumps for certain anime
 
 Dowload zip and extract. Either double click `launch.bat` to automatically find the latest python version available and run the app using it or manually run `collect.py` with python.
 
+## Texture presets
+
+Texture specs describe one kind of texture, and a preset picks textures with rules. Open the "Texture presets" button in the game's settings tab to edit both, in the "Presets" and "Texture specs" views. Edits take effect as you make them, and config.json is written when the editor closes and when the app closes.
+
+A texture spec has a type (such as `Diffuse`), formats (patterns with `*` and `?`, such as `BC7*`, matched case-insensitively; empty matches any), an extension (`dds`, `jpg` or any), and inclusive bounds for width, height and mips. Several specs may share a type, or be identical. A spec used by a preset cannot be deleted.
+
+A preset is a list of rules, applied from top to bottom. A rule picks one spec and may set:
+- **Slots**: `2` and `t2` both mean slot 2. Empty means any slot. Among the matches, the earliest listed slot wins, then the largest by pixel area.
+- **Depends on**: other rules which must also match. Rules of different types must all match; of several rules of one type, any one is enough.
+- **Incompatible with**: the two rules never apply together, and the higher one in the list wins. The entry is stored on both rules.
+
+A rule whose type is already picked is skipped, so a later rule of that type is a fallback. Rules which could never apply, because they need two incompatible rules, are ignored. A rule whose Depends on is not met is dropped, and the rules which lost to an incompatible one are then considered again.
+
+Example, with the rules 1 Diffuse t3; 2 LightMap t5; 3 MaterialMap t6, depends on 2; 4 MaterialMap t7; 5 LightMap t6, depends on 4:
+- LightMap in t5 and MaterialMap in t6: rules 1, 2 and 3 apply. Rules 4 and 5 are skipped, as their types are already picked.
+- LightMap in t6 and MaterialMap in t7, nothing in t5: rule 3 first picks the texture in t6, as its formats and sizes fit too, but it is dropped because rule 2 did not match. This frees t6 and the type `MaterialMap`, so rules 1, 4 and 5 apply.
+
+In the texture picker, the "Preset" dropdown chooses a preset; "None" turns presets off. The active preset is applied when the picker opens and when you switch presets, and each pick takes the type of its spec. Only one texture per type is picked. You can still change the selection by hand. Textures picked by hand are kept, and preset picks which would use their slot or type are left out.
+
+Rules only see the textures of the draw call that the picker shows first for each component part. Bleed textures are skipped when "Ignore textures which where not explicitly bound to the shader within the draw call (texture bleed)" is on.
+
+A preset name must be unique, not empty, and not `None` in any letter case. Presets saved before texture specs existed are converted on first start; the original config is kept as `config.before-texture-specs.json`. Invalid specs, presets and rules are dropped on load, after the original file is copied to `config.invalid-presets.json`.
+
 ## Targeted dumps
 
 A targeted dump is a frame analysis that dumps only the draws of the chosen meshes and their own skinning and shape key passes.

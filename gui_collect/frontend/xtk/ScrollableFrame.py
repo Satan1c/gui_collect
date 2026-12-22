@@ -101,6 +101,19 @@ class ScrollableFrame(tk.Frame):
         self._content_offset_x = x
         self._canvas.coords(self._canvas_frame, x, 0)
 
+    def see(self, child: tk.Widget) -> None:
+        """
+        Scroll a direct child of interior to the top, unless it is fully visible.
+        """
+        # A frame which was just shown or filled has no final size yet.
+        self.update_idletasks()
+
+        visible_top = self._canvas.canvasy(0)
+        visible_bottom = visible_top + self._canvas.winfo_height()
+        top, bottom = child.winfo_y(), child.winfo_y() + child.winfo_height()
+        if top < visible_top or bottom > visible_bottom:
+            self._canvas.yview_moveto(top / self.interior.winfo_reqheight())
+
     def yview_wrapper(self, *args):
         # logging.getLogger().debug(f"yview_wrapper({args})")
         moveto_val = float(args[1])

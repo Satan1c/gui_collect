@@ -1,13 +1,9 @@
 import logging
 import tkinter as tk
-from functools import partial
 
 from gui_collect.backend.analysis.structs import Texture
-from gui_collect.backend.config.Config import Config
 from gui_collect.backend.utils.texture_utils.TextureManager import TextureManager
-from gui_collect.common import reveal_file
-from .xtk.EntryWithPlaceholder import EntryWithPlaceholder
-from .xtk.ScrollableFrame import ScrollableFrame
+from .texture_type_popup import open_texture_type_popup
 
 logger = logging.getLogger(__name__)
 
@@ -34,13 +30,9 @@ class TextureGridItem(tk.Canvas):
 
         self._texture_picker = State.get_instance().get_texture_picker()
 
-        self.cfg: Config = Config.get_instance()
-        self.multi_texture_select_options = self.cfg.data.game[
-            State.get_instance().active_page
-        ].multi_texture_select_options
-
         self._texture_bar = self._texture_picker.texture_bar
         self._texture_grid = self.parent.master.master.master
+        self.multi_texture_select_options = self._texture_grid.multi_texture_select_options
 
         self.create_canvas_widgets()
 
@@ -61,8 +53,6 @@ class TextureGridItem(tk.Canvas):
         self.create_size_label()
 
         self.preview_requested = False
-
-        do_popup = self.create_context_menu()
 
         self.tag_bind(
             self.invis_event_target,
@@ -91,7 +81,9 @@ class TextureGridItem(tk.Canvas):
         self.tag_bind(
             self.invis_event_target, "<Button-1>", func=self.show_texture_type_picker
         )
-        self.tag_bind(self.invis_event_target, "<Button-3>", func=do_popup)
+        self.tag_bind(
+            self.invis_event_target, "<Button-3>", func=self.show_context_menu
+        )
 
     def create_texture_hash_label(self):
         if not self.texture.contamination:
@@ -110,26 +102,8 @@ class TextureGridItem(tk.Canvas):
         bg_color = "#222" if not self.texture.bleed else "#420"
         create_colored_text(self, 272 - 12, substrs, substrs_color, bg_color=bg_color)
 
-    def create_context_menu(self):
-        m = tk.Menu(self, tearoff=0)
-
-        def do_popup(event):
-            try:
-                m.tk_popup(event.x_root, event.y_root)
-            finally:
-                m.grab_release()
-
-        def handle_copy():
-            self.clipboard_clear()
-            self.clipboard_append(self.texture.hash)
-
-        def handle_show():
-            reveal_file(self.texture.path)
-
-        m.add_command(label="Copy Texture Hash", command=handle_copy)
-        m.add_command(label="Show in File Explorer", command=handle_show)
-
-        return do_popup
+    def show_context_menu(self, event) -> None:
+        self._texture_grid.context_menu.popup(self.texture, event)
 
     def request_preview(self) -> None:
         if self.preview_requested:
@@ -193,25 +167,14 @@ class TextureGridItem(tk.Canvas):
 
     def show_texture_type_picker(self, *args):
         self._texture_picker.unbind_keys()
-        self.border_frame = tk.Frame(self, bg="#A00")
-        self.border_frame.place(x=0, y=0, width=272, height=272, anchor="nw")
-
-        def handle_leave(e):
-            self._texture_picker.bind_keys()
-            self.border_frame.destroy()
-
-        self.texture_type_frame = TextureTypeFrame(
-            self.border_frame, self.handle_texture_type_click
+        open_texture_type_popup(
+            self,
+            "",
+            self.handle_texture_type_click,
+            on_close=self._texture_picker.bind_keys,
         )
-        self.texture_type_frame.pack(fill="both", expand=True, padx=8, pady=8)
-
-        # Py3.13 Leave Event behavior change hacky fix:
-        #   Abuse texture_type_frame drawing above border frame and stealing cursor focus
-        #   freezing border_frame leave_event until the cursors moves back into border_frame freeing it
-        self.border_frame.bind("<Leave>", handle_leave)
 
     def handle_texture_type_click(self, texture_type: str, *args):
-        self._texture_picker.bind_keys()
         self.get_ref().add_texture(self.texture, texture_type)
 
         # Get all textures with the same hash for different components from the texture grid
@@ -262,70 +225,6 @@ class TextureGridItem(tk.Canvas):
                                     first_index
                                 ].add_texture(texture, texture_type)
                                 break
-
-        self.border_frame.destroy()
-
-
-TYPE_STYLE = {
-    "bg"     : "#222",
-    "fg"     : "#e8eaed",
-    "font"   : ("Arial", 18, "bold"),
-    "justify": "center",
-    "cursor" : "hand2",
-}
-
-
-class TextureTypeFrame(ScrollableFrame):
-    def __init__(self, parent, handle_texture_type_click, *args, **kwargs):
-        tk.Frame.__init__(self, parent, bg="#111", width=256, height=256)
-        self.config(*args, **kwargs)
-        self.parent = parent
-
-        self.handle_texture_type_click = handle_texture_type_click
-        self.create_widgets()
-
-    def create_widgets(self):
-        custom_type = EntryWithPlaceholder(self, placeholder="Custom", **TYPE_STYLE)
-        custom_type.pack(side="bottom", fill="x")
-
-        def submit_custom_type(event):
-            text = event.widget.get()
-            if not text:
-                return
-            if not text.replace("_", "").isalnum():
-                return
-            self.handle_texture_type_click(text)
-
-        custom_type.bind("<Enter>", lambda e: e.widget.config(bg="#A00"))
-        custom_type.bind("<Leave>", lambda e: e.widget.config(bg="#222"))
-        custom_type.bind("<Return>", submit_custom_type)
-        custom_type.bind("<Button-1>", submit_custom_type)
-        custom_type.focus()
-
-        tk.Label(
-            self,
-            font=("Arial", "10", "bold"),
-            fg="#444",
-            bg=self["bg"],
-            anchor="center",
-            text="Either pick one of the above\noptions or type and hit Enter",
-        ).pack(side="bottom", fill="x")
-
-        for texture_type in [
-            "Diffuse",
-            "NormalMap",
-            "MaterialMap",
-            "LightMap",
-            "StockingMap",
-        ]:
-            texture_type_label = tk.Label(self, text=texture_type, **TYPE_STYLE)
-            texture_type_label.pack(side="top", fill="x", pady=(0, 1))
-
-            texture_type_label.bind("<Enter>", lambda e: e.widget.config(bg="#A00"))
-            texture_type_label.bind("<Leave>", lambda e: e.widget.config(bg="#222"))
-            texture_type_label.bind(
-                "<Button-1>", partial(self.handle_texture_type_click, texture_type)
-            )
 
 
 def get_size_str(size: int):
