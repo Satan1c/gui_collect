@@ -49,11 +49,7 @@ class Sidebar(tk.Frame):
             img = tk.PhotoImage(file=Path(img_path)).subsample(subsample)
             b = FlatImageButton(self, bg=bg_color, image=img, **sidebar_button_style)
 
-            tooltip = Tooltip(
-                b, text=tooltip_text, bg="#FFF", waittime=400, wraplength=250
-            )
-            b.bind("<Enter>", tooltip.onEnter)
-            b.bind("<Leave>", tooltip.onLeave)
+            Tooltip(b, text=tooltip_text, bg="#FFF", waittime=400, wraplength=250)
 
             if page:
                 b.bind("<Button-1>", lambda _: self.handle_button_click(page))

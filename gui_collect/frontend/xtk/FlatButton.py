@@ -43,6 +43,11 @@ class FlatButton(tk.Label):
         if disabled_fg:
             self.disabled_args["fg"] = disabled_fg
 
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        if self.on_click:
+            self.bind("<Button-1>", self._on_button_press)
+
         if self.is_active:
             self.enable()
         else:
@@ -54,22 +59,10 @@ class FlatButton(tk.Label):
         self.config(**self.default_args)
 
     def disable(self):
-        self.unbind("<Enter>")
-        self.unbind("<Leave>")
-
-        if self.on_click:
-            self.unbind("<Button-1>")
-
         self.config(**self.disabled_args)
         self.is_active = False
 
     def enable(self):
-        self.bind("<Enter>", lambda e: e.widget.config(**self.hover_args))
-        self.bind("<Leave>", lambda e: e.widget.config(**self.default_args))
-
-        if self.on_click:
-            self.bind("<Button-1>", lambda e: self.on_click(e, **self.on_click_kwargs))
-
         self.config(**self.default_args)
         self.is_active = True
 
@@ -78,3 +71,15 @@ class FlatButton(tk.Label):
             self.disable()
         else:
             self.enable()
+
+    def _on_enter(self, _):
+        if self.is_active:
+            self.config(**self.hover_args)
+
+    def _on_leave(self, _):
+        if self.is_active:
+            self.config(**self.default_args)
+
+    def _on_button_press(self, event):
+        if self.is_active:
+            return self.on_click(event, **self.on_click_kwargs)

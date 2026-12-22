@@ -50,6 +50,10 @@ class FlatImageButton(tk.Canvas):
 
         self.key = key
         self.value = value
+        # (resting, hovered) backgrounds; None while hovering changes nothing.
+        self._hover_colors = None
+        self.bind("<Enter>", add="+", func=self._on_enter)
+        self.bind("<Leave>", add="+", func=self._on_leave)
 
         if dual_state:
             self.def_bg = self["bg"] if "bg" in kwargs else "#111"
@@ -89,17 +93,11 @@ class FlatImageButton(tk.Canvas):
     def refresh(self):
         self.config(cursor="hand2")
         default_color = self["bg"]
-        hover_over_color = brighter(default_color)
-
-        self.bind(
-            "<Enter>", add="+", func=lambda e: e.widget.config(bg=hover_over_color)
-        )
-        self.bind("<Leave>", add="+", func=lambda e: e.widget.config(bg=default_color))
+        self._hover_colors = (default_color, brighter(default_color))
 
     def disable(self):
         self.config(cursor="left_ptr")
-        self.unbind("<Enter>")
-        self.unbind("<Leave>")
+        self._hover_colors = None
 
     def get(self):
         return self.value
@@ -111,3 +109,11 @@ class FlatImageButton(tk.Canvas):
             self.config(bg=self.active_bg)
         self.value = not self.value
         self.refresh()
+
+    def _on_enter(self, _):
+        if self._hover_colors:
+            self.config(bg=self._hover_colors[1])
+
+    def _on_leave(self, _):
+        if self._hover_colors:
+            self.config(bg=self._hover_colors[0])
