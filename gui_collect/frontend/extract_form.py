@@ -18,6 +18,7 @@ from .state import State
 
 from gui_collect.backend.config.Config import Config
 from gui_collect.backend.analysis.FrameAnalysis import FrameAnalysis
+from gui_collect.backend.analysis.texture_matcher import read_match_metadata
 from gui_collect.backend.analysis.structs import (
     CollectionOptions,
     Component,
@@ -41,6 +42,15 @@ class ExtractionInput(NamedTuple):
     component_names: list[str]
     options: list[CollectionOptions]
     path: Path
+
+
+def _texture_component_indices(components: list[Component]) -> list[int]:
+    return [
+        idx
+        for idx, component in enumerate(components)
+        if component.options["collect_texture_data"]
+        or component.options["collect_texture_hashes"]
+    ]
 
 
 def _report_targeted_ini(
@@ -471,6 +481,7 @@ class ExtractForm(tk.Frame):
                 inputs.hashes,
                 inputs.component_names,
                 capture_points,
+                game=self.variant.value,
                 dump_rt=targeted_options.dump_rt,
                 force_dump_dds=targeted_options.force_dump_dds,
                 symlink=targeted_options.symlink,
@@ -517,6 +528,11 @@ class ExtractForm(tk.Frame):
 
         game = self.variant.value
         reverse_shapekeys = self._reverse_shapekeys()
+        game_config = self.cfg.data.game[game]
+        has_preset = game_config.get_active_preset() is not None
+        ignore_texture_bleed = (
+            game_config.multi_texture_select_options.ignore_texture_bleed
+        )
 
         def analyze() -> tuple[FrameAnalysis, Optional[list[Component]]]:
             frame = FrameAnalysis(inputs.path)
@@ -527,6 +543,11 @@ class ExtractForm(tk.Frame):
                 game=game,
                 reverse_shapekeys=reverse_shapekeys,
             )
+            if components is not None and has_preset:
+                read_match_metadata(
+                    [components[i] for i in _texture_component_indices(components)],
+                    ignore_texture_bleed=ignore_texture_bleed,
+                )
             return frame, components
 
         self._extraction_active = True
@@ -556,12 +577,7 @@ class ExtractForm(tk.Frame):
     def _select_extraction_textures(
         self, name: str, started_at: float, extracted_components: list[Component]
     ) -> None:
-        textures_component_idx = [
-            idx
-            for idx, extracted_component in enumerate(extracted_components)
-            if extracted_component.options["collect_texture_data"]
-            or extracted_component.options["collect_texture_hashes"]
-        ]
+        textures_component_idx = _texture_component_indices(extracted_components)
 
         if textures_component_idx:
             self.parent.texture_picker.load(

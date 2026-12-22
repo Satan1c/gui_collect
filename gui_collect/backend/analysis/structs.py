@@ -5,7 +5,7 @@ import subprocess
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from typing import Optional, TypedDict, Union
+from typing import BinaryIO, Optional, TypedDict, Union
 
 from gui_collect.backend.utils.texture_utils.texdiag_helper import (
     get_texdiag_info,
@@ -42,6 +42,13 @@ class TextureSource:
             return int(metadata["width"]), int(metadata["height"])
         except (ImportError, OSError, SyntaxError, ValueError, NotImplementedError):
             return 1, 1
+
+    @cached_property
+    def mip_count(self) -> Optional[int]:
+        try:
+            return read_dds_mip_count(self.path)
+        except (ValueError, OSError, struct.error):
+            return None
 
     @property
     def pixel_format(self) -> str:
@@ -115,9 +122,7 @@ def read_width_height(image_path: Path) -> tuple[int, int]:
     with image_path.open("rb") as image:
         signature = image.read(4)
         if signature == b"DDS ":
-            size, flags, height, width = struct.unpack("<4I", image.read(16))
-            if size != 124 or flags & 7 != 7:
-                raise ValueError("Invalid DDS header")
+            height, width, _ = _read_dds_header(image)
             return width, height
 
         if signature.startswith(b"\xff\xd8"):
@@ -138,6 +143,26 @@ def read_width_height(image_path: Path) -> tuple[int, int]:
                 image.seek(length - 2, 1)
 
     raise ValueError("Image has no supported dimension header")
+
+
+def read_dds_mip_count(image_path: Path) -> Optional[int]:
+    with image_path.open("rb") as image:
+        if image.read(4) != b"DDS ":
+            return None
+
+        _, _, mip_count = _read_dds_header(image)
+        return max(1, mip_count)
+
+
+def _read_dds_header(image: BinaryIO) -> tuple[int, int, int]:
+    """
+    Read height, width and mip count. The stream must be positioned after the signature.
+    """
+    size, flags, height, width, _, _, mip_count = struct.unpack("<7I", image.read(28))
+    if size != 124 or flags & 7 != 7:
+        raise ValueError("Invalid DDS header")
+
+    return height, width, mip_count
 
 
 @dataclass

@@ -1,17 +1,26 @@
 import tkinter as tk
 import logging
 
+from concurrent.futures import Future
 from functools import partial
 from pathlib import Path
 from typing import Callable, Optional
 
 from gui_collect.backend.config.Config import Config
+from gui_collect.backend.config.texture_presets import TexturePreset
+from gui_collect.backend.config.texture_specs import TextureSpec
+from gui_collect.backend.analysis.texture_matcher import (
+    iter_initial_draw_textures,
+    match_textures,
+    read_match_metadata,
+)
 from gui_collect.backend.analysis.structs import Component, ComponentTextures, Texture
 from gui_collect.backend.utils.texture_utils.TextureManager import TextureManager
 
 from .state import State
 
 from .texture_grid import TextureGrid
+from .preset_select import PresetSelect
 from .xtk.ScrollableFrame import ScrollableFrame
 from .xtk.FlatImageButton import FlatImageButton
 from .xtk.FlatButton import FlatButton
@@ -28,12 +37,14 @@ class TexturePicker(tk.Frame):
 
         self.temp_dir = Config.get_instance().temp_data["temp_dir"]
         self._state = State.get_instance()
+        # Bumped on load, unload and preset change to drop late background results.
+        self._preset_request = 0
 
         self.configure_grid()
         self.create_widgets()
 
     def create_widgets(self):
-        self.texture_bar = TextureBar(self)
+        self.texture_bar = TextureBar(self, on_preset_change=self.change_preset)
         self.texture_bar.grid(row=0, column=0, sticky="nsew")
 
         self.texture_grid = TextureGrid(
@@ -55,6 +66,7 @@ class TexturePicker(tk.Frame):
         finish_extraction_callback: Callable[
             [str, list[Component], Optional[list[ComponentTextures]]], None
         ],
+        game: str,
     ) -> None:
         logger.info("Texture picker loaded")
 
@@ -87,6 +99,85 @@ class TexturePicker(tk.Frame):
         )
         self.bind_keys()
         self.bind_modifiers()
+        self._load_presets(game, texture_components)
+
+    def _load_presets(self, game: str, texture_components: list[Component]) -> None:
+        self._preset_request += 1
+        self.texture_bar.set_done_enabled(True)
+        self._game = game
+        self._texture_components = texture_components
+
+        game_config = Config.get_instance().data.game[game]
+        self.texture_bar.preset_select.load(
+            [preset.name for preset in game_config.texture_presets],
+            game_config.active_texture_preset,
+        )
+
+        # The extraction worker has already read the metadata for the active preset.
+        preset = game_config.get_active_preset()
+        if preset:
+            self._apply_preset(preset)
+
+    def change_preset(self, name: str) -> None:
+        Config.get_instance().set_config_key_value(
+            ["game", self._game, "active_texture_preset"], name
+        )
+        self._preset_request += 1
+        request = self._preset_request
+
+        game_config = Config.get_instance().data.game[self._game]
+        preset = game_config.get_active_preset()
+        if preset is None:
+            self._apply_preset(None)
+            self.texture_bar.set_done_enabled(True)
+            return
+
+        # Until the new picks are in, Done would export those of the previous preset.
+        self.texture_bar.set_done_enabled(False)
+        read = partial(
+            read_match_metadata,
+            self._texture_components,
+            ignore_texture_bleed=self._ignore_texture_bleed(),
+        )
+        finish = partial(self._finish_preset_switch, request, preset)
+        self.winfo_toplevel().submit_extraction(read, finish)
+
+    def _finish_preset_switch(
+        self, request: int, preset: TexturePreset, future: Future
+    ) -> None:
+        if request != self._preset_request:
+            return
+
+        try:
+            future.result()
+            self._apply_preset(preset)
+        except Exception:
+            logger.exception("Could not apply texture preset %s", preset.name)
+            self._discard_preset_picks()
+
+        self.texture_bar.set_done_enabled(True)
+
+    def _discard_preset_picks(self) -> None:
+        for parts in self.texture_bar.component_textures:
+            for part in parts.values():
+                part.remove_preset_textures()
+
+        self.texture_bar.preset_select.allow_reselect()
+
+    def _ignore_texture_bleed(self) -> bool:
+        game_config = Config.get_instance().data.game[self._game]
+        return game_config.multi_texture_select_options.ignore_texture_bleed
+
+    def _apply_preset(self, preset: Optional[TexturePreset]) -> None:
+        specs = Config.get_instance().data.game[self._game].texture_specs
+        for component_index, first_index, textures in iter_initial_draw_textures(
+            self._texture_components,
+            ignore_texture_bleed=self._ignore_texture_bleed(),
+        ):
+            part = self.texture_bar.get_component_part_frame(
+                component_index, first_index
+            )
+            part.apply_preset(textures, preset, specs)
 
     def bind_keys(self):
         self.bind_all("<s>", self.texture_bar.go_to_next)
@@ -118,6 +209,8 @@ class TexturePicker(tk.Frame):
         self.lower()
 
         self.callback = None
+        self._preset_request += 1
+        self._texture_components = None
         self._state.unregister_texture_picker()
 
         TextureManager.get_instance().clear()
@@ -129,7 +222,9 @@ class TexturePicker(tk.Frame):
 
 
 class TextureBar(tk.Frame):
-    def __init__(self, parent, *args, **kwargs):
+    def __init__(
+        self, parent, on_preset_change: Callable[[str], None], *args, **kwargs
+    ):
         tk.Frame.__init__(self, parent)
         self.config(*args, **kwargs)
         self.parent = parent
@@ -152,6 +247,10 @@ class TextureBar(tk.Frame):
 
         self.configure_grid()
         self.create_widgets()
+        self.preset_select = PresetSelect(self, on_change=on_preset_change)
+        self.preset_select.grid(
+            sticky="nsew", row=1, column=0, columnspan=2, pady=(0, 2)
+        )
 
     def configure_grid(self):
         self.grid_rowconfigure(0, weight=1)
@@ -159,13 +258,18 @@ class TextureBar(tk.Frame):
         self.grid_columnconfigure(1, weight=1)
 
     def create_widgets(self):
+        # Shared by every texture row: loading it per row is slow when a preset adds many.
+        self.close_icon = tk.PhotoImage(
+            file=Path("./resources/images/buttons/close.256.png").absolute()
+        ).subsample(8)
+
         self.component_summary = ScrollableFrame(self, bg="#222")
         self.component_summary.grid(sticky="nsew", row=0, column=0, columnspan=2)
 
         self.cancel = FlatButton(self, text="Cancel", bg="#444", hover_bg="#A00")
         self.cancel.bind("<Button-1>", lambda _: self.cancel_texture_collection())
         self.cancel.grid(
-            sticky="nsew", row=1, column=0, padx=(0, 2), ipadx=56, ipady=16
+            sticky="nsew", row=2, column=0, padx=(0, 2), ipadx=56, ipady=16
         )
 
         # self.go_back = tk.Label(self, text='Back')
@@ -174,9 +278,17 @@ class TextureBar(tk.Frame):
         # self.go_next = tk.Label(self, text='Next')
         # self.go_next.bind('<Button-1>', lambda _: self.go_to_next())
 
-        self.done = FlatButton(self, text="Done", bg="#444", hover_bg="#A00")
-        self.done.bind("<Button-1>", lambda _: self.done_texture_collection())
-        self.done.grid(sticky="nsew", row=1, column=1, padx=(0, 0), ipadx=56, ipady=16)
+        # disable() only blocks clicks which were passed as on_click.
+        self.done = FlatButton(
+            self,
+            text="Done",
+            bg="#444",
+            hover_bg="#A00",
+            disabled_bg="#333",
+            disabled_fg="#777",
+            on_click=lambda _: self.done_texture_collection(),
+        )
+        self.done.grid(sticky="nsew", row=2, column=1, padx=(0, 0), ipadx=56, ipady=16)
 
         # for i, w in enumerate((self.cancel, self.done)):
         #     w.config(fg='#e8eaed', bg='#444', font=('Arial', 16, 'bold'), cursor='hand2')
@@ -203,6 +315,7 @@ class TextureBar(tk.Frame):
                     self.component_summary.interior,
                     active=is_active,
                     header_text=component_part_name,
+                    close_icon=self.close_icon,
                 )
                 component_part.header.bind(
                     "<Button-1>", partial(self.handle_jump, i, first_index)
@@ -236,6 +349,12 @@ class TextureBar(tk.Frame):
         self.component_summary.destroy()
         self.component_summary = ScrollableFrame(self, bg="#222")
         self.component_summary.grid(sticky="nsew", row=0, column=0, columnspan=3)
+
+    def set_done_enabled(self, enabled: bool) -> None:
+        if enabled:
+            self.done.enable()
+        else:
+            self.done.disable()
 
     def get_component_part_frame(self, component_index: int, object_index: int):
         return self.component_textures[component_index][object_index]
@@ -311,13 +430,16 @@ class TextureBar(tk.Frame):
 
 
 class ComponentPartFrame(tk.Frame):
-    def __init__(self, parent, header_text, active=False, *args, **kwargs):
+    def __init__(
+        self, parent, header_text, close_icon, active=False, *args, **kwargs
+    ):
         tk.Frame.__init__(self, parent)
         self.config(*args, **kwargs)
         self.config(bg="#222")
         self.parent = parent
 
         self.header_text = header_text
+        self.close_icon = close_icon
         self.active = active
         self.texture_frames: dict[int, ComponentPartTextureFrame] = {
             # slot: {
@@ -364,22 +486,64 @@ class ComponentPartFrame(tk.Frame):
         for _, c in sorted(self.texture_frames.items(), key=lambda item: item[0]):
             c.pack(fill="both", expand=True, pady=(2, 0))
 
-    def add_texture(self, texture: Texture, texture_type: str):
+    def add_texture(
+        self, texture: Texture, texture_type: str, from_preset: bool = False
+    ):
+        if not from_preset:
+            # Two picks of one type would export to the same file name.
+            self.remove_preset_textures(texture_type)
+
         c = ComponentPartTextureFrame(
-            self, texture, texture_type, handle_remove=self.handle_remove
+            self,
+            texture,
+            texture_type,
+            handle_remove=self.handle_remove,
+            close_icon=self.close_icon,
+            from_preset=from_preset,
         )
+
+        if texture.slot in self.texture_frames:
+            self.handle_remove(texture.slot)
 
         self.clear_list_widgets()
         self.texture_frames[texture.slot] = c
         self.pack_list_widgets()
+
+    def apply_preset(
+        self,
+        textures: list[Texture],
+        preset: Optional[TexturePreset],
+        specs: list[TextureSpec],
+    ) -> None:
+        self.remove_preset_textures()
+        if preset is None:
+            return
+
+        matches = match_textures(
+            textures,
+            preset,
+            specs,
+            taken_slots=self.texture_frames,
+            taken_types=[c.texture_type for c in self.texture_frames.values()],
+        )
+        for texture, texture_type in matches:
+            self.add_texture(texture, texture_type, from_preset=True)
+
+    def remove_preset_textures(self, texture_type: Optional[str] = None) -> None:
+        stale_slots = [
+            slot
+            for slot, c in self.texture_frames.items()
+            if c.from_preset and texture_type in (None, c.texture_type)
+        ]
+        for slot in stale_slots:
+            self.handle_remove(slot)
 
     def get_textures(self):
         sorted_textures = sorted(self.texture_frames.items(), key=lambda item: item[0])
         return [item[1].get_texture() for item in sorted_textures]
 
     def handle_remove(self, slot, *args):
-        self.texture_frames[slot].pack_forget()
-        del self.texture_frames[slot]
+        self.texture_frames.pop(slot).destroy()
 
 
 class ComponentPartTextureFrame(tk.Frame):
@@ -389,6 +553,8 @@ class ComponentPartTextureFrame(tk.Frame):
         texture: Texture,
         texture_type: str,
         handle_remove,
+        close_icon: tk.PhotoImage,
+        from_preset: bool = False,
         *args,
         **kwargs,
     ):
@@ -398,6 +564,8 @@ class ComponentPartTextureFrame(tk.Frame):
         self.parent = parent
 
         self.handle_remove = handle_remove
+        self.close_icon = close_icon
+        self.from_preset = from_preset
 
         self.texture = texture
         self.texture_type = texture_type
@@ -472,9 +640,6 @@ class ComponentPartTextureFrame(tk.Frame):
         button_frame = tk.Frame(self, bg="#333")
         button_frame.grid(row=0, rowspan=2, column=3, padx=(2, 0), sticky="nsew")
 
-        img = tk.PhotoImage(
-            file=Path("./resources/images/buttons/close.256.png").absolute()
-        ).subsample(8)
         remove_btn = FlatImageButton(
             button_frame,
             width=32,
@@ -482,10 +647,16 @@ class ComponentPartTextureFrame(tk.Frame):
             img_width=32,
             img_height=32,
             bg="#b92424",
-            image=img,
+            image=self.close_icon,
         )
         remove_btn.bind("<Button-1>", lambda _: self.handle_remove(self.texture.slot))
         remove_btn.pack(fill="both")
 
     def get_texture(self):
         return (self.texture, self.texture_type)
+
+    def destroy(self):
+        # This frame is in a reference cycle, so the collector may free it on a worker thread:
+        # Tk images must be deleted on the UI thread.
+        self.thumbnail_image = None
+        super().destroy()

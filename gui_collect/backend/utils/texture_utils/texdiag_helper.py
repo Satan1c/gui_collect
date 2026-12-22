@@ -21,12 +21,16 @@ def get_texdiag_info(filepath: str) -> dict[str, str]:
 def process_PIL(filepath: str) -> dict[str, str]:
     from PIL import Image
 
-    with Image.open(filepath) as image:
-        return {
-            "width": str(image.width),
-            "height": str(image.height),
-            "format": getattr(image, "pixel_format", None) or image.mode,
-        }
+    try:
+        with Image.open(filepath) as image:
+            return {
+                "width": str(image.width),
+                "height": str(image.height),
+                "format": getattr(image, "pixel_format", None) or image.mode,
+            }
+    except Image.DecompressionBombError as error:
+        # Callers import PIL lazily, so raise a type which they can name without it.
+        raise ValueError(str(error)) from error
 
 
 def process_exe(filepath: str) -> dict[str, str]:
