@@ -38,11 +38,9 @@ def interleave_binary_buffers(
     result = bytearray(vertex_count * stride)
     offset = 0
     for data, width, _ in buffers:
-        source = memoryview(data)
-        for vertex in range(vertex_count):
-            start = vertex * stride + offset
-            source_start = vertex * width
-            result[start:start + width] = source[source_start:source_start + width]
+        # Copying one byte column at a time loops per byte of stride, not per vertex.
+        for column in range(width):
+            result[offset + column::stride] = data[column::width]
         offset += width
 
     return header, bytes(result)
