@@ -1,6 +1,7 @@
 import os
 import logging
 import json
+import shutil
 from dataclasses import asdict
 from typing import Callable
 
@@ -25,6 +26,8 @@ class Config:
         self._config_directory = config_directory
         self._config_filename = "config.json"
         self._config_filepath = os.path.join(config_directory, self._config_filename)
+        # Set when the original could not be backed up, so that it must survive the session.
+        self.save_block_message = ""
 
         if not self._check_config_exists():
             self._create_config()
@@ -99,8 +102,7 @@ class Config:
         return self._config_filename in files
 
     def _create_config(self):
-        with open(self._config_filepath, "w", encoding="utf-8") as f:
-            json.dump(asdict(ConfigData()), f, indent=4)
+        self._write_config(ConfigData())
 
     def _load_config(self) -> dict:
         with open(self._config_filepath, "r", encoding="utf-8") as f:
@@ -108,6 +110,13 @@ class Config:
                 d = json.load(f)
                 ConfigData.validate_config_data(d)
                 self.data = ConfigData(**d)
+                if self.data.has_dropped_preset_data():
+                    self._back_up_config("config.invalid-presets.json")
+                if self.data.has_converted_presets():
+                    # Only the first copy is certain to be from before the conversion.
+                    self._back_up_config(
+                        "config.before-texture-specs.json", keep_existing=True
+                    )
             except json.decoder.JSONDecodeError:
                 print(
                     "\tconfig: JSON Decode Error. config.json is not a valid json file."
@@ -116,9 +125,45 @@ class Config:
             except InvalidConfigData:
                 pass
 
+    def _back_up_config(self, filename: str, keep_existing: bool = False) -> None:
+        backup_path = os.path.join(self._config_directory, filename)
+        if keep_existing and os.path.lexists(backup_path):
+            print("\t- Kept the existing backup at", backup_path)
+            return
+
+        # Copied aside first: a cut off copy must not pass for a backup in a later session.
+        partial_path = backup_path + ".partial"
+        try:
+            shutil.copyfile(self._config_filepath, partial_path)
+            os.replace(partial_path, backup_path)
+        except OSError as error:
+            self.save_block_message = (
+                "Settings of this session will not be saved. "
+                f"Could not back up the original config to {backup_path}: {error}"
+            )
+            logger.error(self.save_block_message)
+            return
+
+        print("\t- Saved the original config to", backup_path)
+
     def save_config(self):
-        with open(self._config_filepath, "w", encoding="utf-8") as f:
-            json.dump(asdict(self.data), f, indent=4)
+        if self.save_block_message:
+            logger.error(
+                "Settings were not saved: %s has no backup", self._config_filepath
+            )
+            return
+
+        self._write_config(self.data)
+
+    def _write_config(self, data: ConfigData) -> None:
+        # Resolved first: replacing a symlink would leave its target outdated.
+        path = os.path.realpath(self._config_filepath)
+
+        # Written aside first: a cut off write must not destroy the config.
+        partial_path = path + ".partial"
+        with open(partial_path, "w", encoding="utf-8") as f:
+            json.dump(asdict(data), f, indent=4)
+        os.replace(partial_path, path)
 
     def prompt_config_refresh(self):
         ans = ""

@@ -1,6 +1,9 @@
 __pycache__
 _Extracted
 config.json
+config.invalid-presets.json
+config.before-texture-specs.json
+config*.partial
 include/auto_generated.ini
 /include/*.bin
 .venv

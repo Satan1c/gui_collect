@@ -2,6 +2,10 @@ from dataclasses import dataclass, field, asdict, is_dataclass, InitVar
 from pathlib import Path
 from typing import Union
 
+from gui_collect.backend.config.preset_loading import load_presets
+from gui_collect.backend.config.texture_presets import TexturePreset, find_preset
+from gui_collect.backend.config.texture_specs import TextureSpec
+
 default_extract_path = str(Path(".", "_Extracted").absolute())
 
 GAME_NAME = {
@@ -47,6 +51,9 @@ class _GameConfigData:
         default_factory=lambda: _TargetedConfigOptionData()
     )
     multi_texture_select_options: _MultiTextureSelectOptions = None
+    texture_specs: list[TextureSpec] = field(default_factory=list)
+    texture_presets: list[TexturePreset] = field(default_factory=list)
+    active_texture_preset: str = ""
 
     def __post_init__(self, _game):
         if not is_dataclass(self.game_options):
@@ -66,6 +73,30 @@ class _GameConfigData:
                 min_draw_call_id=None,
                 max_draw_call_id=None,
             )
+
+        self._parse_texture_presets(_game)
+
+    def _parse_texture_presets(self, game: str):
+        loaded = load_presets(self.texture_specs, self.texture_presets, f"game/{game}")
+        self.texture_specs, self.texture_presets = loaded.specs, loaded.presets
+        # Not dataclass fields, so that they are never saved.
+        self.dropped_preset_data = loaded.changed_invalid_data
+        self.converted_presets = loaded.converted_count > 0
+        if self.converted_presets:
+            print(
+                f"\t- Converted {loaded.converted_count} texture preset(s) of game/{game} "
+                f"to specs and rules, {len(self.texture_specs)} spec(s) in total"
+            )
+
+        active = self.active_texture_preset
+        if active != "" and find_preset(self, active) is None:
+            key = f"game/{game}/active_texture_preset"
+            print(f'\t- Reset "{key}": no preset {active!r}')
+            self.active_texture_preset = ""
+            self.dropped_preset_data = True
+
+    def get_active_preset(self) -> Union[TexturePreset, None]:
+        return find_preset(self, self.active_texture_preset)
 
 
 @dataclass
@@ -89,6 +120,12 @@ class ConfigData:
         for k in self.game:
             if not is_dataclass(self.game[k]):
                 self.game[k] = _GameConfigData(_game=k, **self.game[k])
+
+    def has_dropped_preset_data(self) -> bool:
+        return any(game.dropped_preset_data for game in self.game.values())
+
+    def has_converted_presets(self) -> bool:
+        return any(game.converted_presets for game in self.game.values())
 
     @staticmethod
     def validate_config_data(d: dict):
@@ -126,6 +163,9 @@ class ConfigData:
                     "game_options",
                     "targeted_options",
                     "multi_texture_select_options",
+                    "texture_specs",
+                    "texture_presets",
+                    "active_texture_preset",
                 },
             )
             _validate_helper(
