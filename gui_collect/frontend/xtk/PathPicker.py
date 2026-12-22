@@ -137,7 +137,7 @@ class PathPicker(tk.Frame):
             self,
             fg=self.text_fg,
             bg=self["bg"],
-            font=Font(font=self.font),
+            font=_shared_font(self.font),
             cursor="hand2",
             relief="flat",
             anchor="w",
@@ -214,15 +214,21 @@ class PathPicker(tk.Frame):
         self.path_label.config(text=path_text)
 
 
+# Measuring with a font which no widget holds costs about 1 ms per call,
+# so the labels are drawn with the same object which measures their paths.
+@cache
+def _shared_font(font) -> Font:
+    return Font(font=font)
+
+
 @cache
 def __measure(text, font):
-    font_obj = Font(font=font)
-    return font_obj.measure(text)
+    return _shared_font(font).measure(text)
 
 
 @cache
 def get_short_path(s: str, max_width: int, font):
-    font_obj = Font(font=font)
+    font_obj = _shared_font(font)
     if font_obj.measure(s) <= max_width:
         return s
 

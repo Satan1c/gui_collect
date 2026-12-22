@@ -41,11 +41,8 @@ class CompactCheckbox(tk.Canvas):
         self._first_draw = True
 
         if not self.fill:
-            text_width = Font(font=self.font).measure(text)
-            checkbox_width = int(self["height"])
-            text_checkbox_gap = 4
-            total_width = text_width + checkbox_width + text_checkbox_gap
-            self.draw(total_width)
+            # Only a flipped layout depends on the total width, and measuring the label is slow.
+            self.draw(self._fitted_width() if self.flip else 0)
         else:
             self.draw(1)
             self.bind("<Configure>", self.on_configure)
@@ -56,6 +53,13 @@ class CompactCheckbox(tk.Canvas):
 
         if tooltip_text:
             Tooltip(self, text=tooltip_text, bg="#FFF")
+
+    def _fitted_width(self) -> int:
+        text_width = Font(font=self.font).measure(self.text)
+        checkbox_width = int(self["height"])
+        text_checkbox_gap = 4
+
+        return text_width + checkbox_width + text_checkbox_gap
 
     def on_configure(self, event):
         total_width = event.width
