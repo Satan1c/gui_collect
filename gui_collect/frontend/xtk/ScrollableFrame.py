@@ -37,6 +37,7 @@ class ScrollableFrame(tk.Frame):
         self.wheel_step_px = wheel_step_px
         # Scroll distance smaller than a pixel, which Tk would round away
         self._pending_pixels = 0.0
+        self._content_offset_x = 0
 
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
@@ -89,6 +90,16 @@ class ScrollableFrame(tk.Frame):
         _bind_wheel_events(self._root())
         for sequence in WHEEL_EVENTS:
             self._scrollbar.bind(sequence, self._on_scrollbar_wheel)
+
+    def set_content_offset_x(self, x: int) -> None:
+        """
+        Shift the content right by x pixels without changing the vertical scroll position.
+        """
+        if x == self._content_offset_x:
+            return
+
+        self._content_offset_x = x
+        self._canvas.coords(self._canvas_frame, x, 0)
 
     def yview_wrapper(self, *args):
         # logging.getLogger().debug(f"yview_wrapper({args})")

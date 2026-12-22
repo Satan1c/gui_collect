@@ -1,22 +1,40 @@
 import tkinter as tk
 import logging
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import Optional
 
 from .xtk.ScrollableFrame import ScrollableFrame
 from .xtk.FlatImageButton import FlatImageButton
 from .xtk.ConditionalFilter import ConditionalFilter
 from .xtk.TextFilter import TextFilter
 
+from .state import State
+from .texture_context_menu import TextureContextMenu
 from .texture_grid_item import TextureGridItem
 
 from gui_collect.backend.analysis.structs import Texture, Component
+from gui_collect.backend.config.Config import Config
 
 
 logger = logging.getLogger(__name__)
 
 # Half a grid row: items are 272px high with 4px between rows
 WHEEL_STEP_PX = 138
+# Small enough that input is handled between chunks while a large grid fills
+ITEMS_PER_CHUNK = 8
+
+
+@dataclass
+class DrawFrameState:
+    textures: list[Texture]
+    component_index: int
+    first_index: int
+    filter_mask: list[bool]
+    # Column count its items are gridded in, which a resize while hidden leaves stale
+    column_count: int
+    preview_update_pending: bool = False
 
 
 class TextureGrid(tk.Frame):
@@ -34,6 +52,9 @@ class TextureGrid(tk.Frame):
 
         self.component_index = -1
         self.first_index = -1
+        self.column_count = 1
+        # Left margin which centers the columns
+        self.content_offset_x = 0
 
         self.create_id_picker()
         self.create_header()
@@ -41,6 +62,9 @@ class TextureGrid(tk.Frame):
         self.header.grid(row=0, column=1, sticky="nsew", padx=4, pady=4)
 
         self.multi_mode_enabled = False
+        self.context_menu = TextureContextMenu(self)
+        # after() id of the next chunk of items
+        self._build_job: Optional[str] = None
 
         self.frames: dict[int, dict[int, dict[str, ScrollableFrame]]] = {
             # component_index: {
@@ -49,6 +73,7 @@ class TextureGrid(tk.Frame):
             #     },
             #  },
         }
+        self.frame_states: dict[ScrollableFrame, DrawFrameState] = {}
 
     def enable_multi_mode(self, *_, **__):
         # logger.debug('Shift pressed down')
@@ -184,7 +209,13 @@ class TextureGrid(tk.Frame):
         self.ext_filter.grid(row=0, rowspan=2, column=5, padx=8, sticky="nse")
 
     def load(self, components: list[Component], component_index: int, first_index: int):
+        self.unload()
+
         self.components = components
+        # Read once: the active page may change while items are still being built.
+        self.multi_texture_select_options = Config.get_instance().data.game[
+            State.get_instance().active_page
+        ].multi_texture_select_options
         self.component_index = component_index
         self.first_index = first_index
         self.active_id = components[component_index].tex_index_id[first_index]
@@ -205,6 +236,7 @@ class TextureGrid(tk.Frame):
                 self.frames[i][part_index] = draw_frames
 
         self._ensure_frame(component_index, first_index, self.active_id)
+        self._build_items(self.frames[component_index][first_index][self.active_id])
         self.frames[self.component_index][self.first_index][self.active_id].bind(
             "<Configure>", self._on_frame_configure
         )
@@ -223,9 +255,10 @@ class TextureGrid(tk.Frame):
         )
 
         filter_mask = self.get_filter_mask(textures)
-        for a, b in zip(filter_mask, active_frame.filter_mask):
+        state = self.frame_states[active_frame]
+        for a, b in zip(filter_mask, state.filter_mask):
             if a != b:
-                active_frame.filter_mask = filter_mask
+                state.filter_mask = filter_mask
                 for child in active_frame.interior.winfo_children():
                     child.grid_forget()
                 self.grid_widgets(active_frame)
@@ -294,9 +327,14 @@ class TextureGrid(tk.Frame):
         frame.lower()
 
         textures = self.components[component_index].draw_data[first_index][draw_id].textures
-        self.create_widgets(frame, textures, component_index, first_index)
-        frame.filter_mask = self.get_filter_mask(textures)
-        self.grid_widgets(frame)
+        self.frame_states[frame] = DrawFrameState(
+            textures=textures,
+            component_index=component_index,
+            first_index=first_index,
+            filter_mask=self.get_filter_mask(textures),
+            column_count=self.column_count,
+        )
+        frame.set_content_offset_x(self.content_offset_x)
         frames[draw_id] = frame
 
         def on_scroll(first: str, last: str) -> None:
@@ -306,12 +344,13 @@ class TextureGrid(tk.Frame):
         frame._canvas.configure(yscrollcommand=on_scroll)
 
     def _queue_visible_previews(self, frame: ScrollableFrame) -> None:
-        if getattr(frame, "preview_update_pending", False):
+        state = self.frame_states[frame]
+        if state.preview_update_pending:
             return
-        frame.preview_update_pending = True
+        state.preview_update_pending = True
 
         def request_visible() -> None:
-            frame.preview_update_pending = False
+            state.preview_update_pending = False
             if not frame.winfo_exists() or not self.components:
                 return
             current = self.frames[self.component_index][self.first_index][self.active_id]
@@ -358,9 +397,42 @@ class TextureGrid(tk.Frame):
             self.active_id
         ].event_generate("<Configure>")
         self.frames[self.component_index][self.first_index][self.active_id].tkraise()
+        self._build_items(self.frames[component_index][first_index][self.active_id])
         self.refresh_id_picker(self.component_index, self.first_index)
 
+    def _build_items(self, frame: ScrollableFrame) -> None:
+        """
+        Build the frame's next chunk of items and schedule the one after it.
+        Only one frame builds at a time; a partly built one resumes when it is shown again.
+        """
+        self._cancel_build()
+        state = self.frame_states[frame]
+        built = len(frame.interior.winfo_children())
+        if built == len(state.textures):
+            return
+
+        chunk = state.textures[built:built + ITEMS_PER_CHUNK]
+        self.create_widgets(frame, chunk, state.component_index, state.first_index)
+        self.grid_widgets(frame, start=built)
+        # New items in an already visible row do not move the scrollbar.
+        self._queue_visible_previews(frame)
+
+        if built + len(chunk) < len(state.textures):
+            self._build_job = self.after(1, self._build_items, frame)
+
+    def _cancel_build(self) -> None:
+        if self._build_job is None:
+            return
+
+        self.after_cancel(self._build_job)
+        self._build_job = None
+
+    def destroy(self):
+        self._cancel_build()
+        super().destroy()
+
     def unload(self):
+        self._cancel_build()
         for component_index in self.frames:
             for first_index in self.frames[component_index]:
                 for id in self.frames[component_index][first_index]:
@@ -369,6 +441,7 @@ class TextureGrid(tk.Frame):
                     if self.frames[component_index][first_index][id]:
                         self.frames[component_index][first_index][id].destroy()
         self.frames = {}
+        self.frame_states = {}
         self.components = None
 
     def create_widgets(self, scrollable_frame, textures: list[Texture], component_index, first_index):
@@ -383,56 +456,32 @@ class TextureGrid(tk.Frame):
                 get_ref=lambda: self.get_ref(component_index, first_index),
             )
 
-    def grid_widgets(self, scrollable_frame: ScrollableFrame):
-        grid_i = 0
-        for i, item in enumerate(scrollable_frame.interior.winfo_children()):
-            if scrollable_frame.filter_mask and not scrollable_frame.filter_mask[i]:
+    def grid_widgets(self, scrollable_frame: ScrollableFrame, start: int = 0):
+        state = self.frame_states[scrollable_frame]
+        state.column_count = self.column_count
+        grid_i = sum(state.filter_mask[:start])
+        items = scrollable_frame.interior.winfo_children()
+        for i, item in enumerate(items[start:], start):
+            if state.filter_mask and not state.filter_mask[i]:
                 continue
             self.grid_widget(grid_i, item)
             grid_i += 1
 
     def grid_widget(self, i, item):
-        first = 0
-        last = self.column_count - 1
         row = i // self.column_count
         column = i % self.column_count
 
-        if self.padding_style == "even":
-            # Even x padding on all items
-            # ex: [----X----X----X----]
-            padding = self.empty_space // (self.column_count + 1)
-            if column == first:
-                padx = (padding, padding // 2)
-            elif column == last:
-                padx = (padding // 2, padding)
-            else:
-                padx = (padding // 2, padding // 2)
-            if row == first:
-                pady = 0
-            else:
-                pady = self.pady
-            item.grid(sticky="nsew", row=row, column=column, padx=padx, pady=pady)
-
-        elif self.padding_style == "centered":
-            # Centered middle items
-            # ex: [------X--X--X------]
-            padding = (
-                self.empty_space - ((self.column_count - 1) * self.min_padx)
-            ) // 2
-            if column == first:
-                padx = (padding, self.min_padx // 2)
-            elif column == last:
-                padx = (self.min_padx // 2, padding)
-            else:
-                padx = (self.min_padx // 2, self.min_padx // 2)
-            if row == first:
-                pady = 0
-            else:
-                pady = self.pady
-            item.grid(sticky="nsew", row=row, column=column, padx=padx, pady=pady)
+        # Only between the columns: content_offset_x pads the sides.
+        # ex: [------X--X--X------]
+        half_gap = self.min_padx // 2
+        padx = (
+            0 if column == 0 else half_gap,
+            0 if column == self.column_count - 1 else half_gap,
+        )
+        pady = 0 if row == 0 else self.pady
+        item.grid(sticky="nsew", row=row, column=column, padx=padx, pady=pady)
 
     def grid_refresh(self):
-        self.padding_style = "centered"
         self.pady = (4, 0)
         self.min_padx = 4
 
@@ -447,11 +496,15 @@ class TextureGrid(tk.Frame):
         else:
             empty_space = min_empty_space
 
-        self.empty_space = empty_space
         self.column_count = column_count
+        columns_gap = (column_count - 1) * self.min_padx
+        self.content_offset_x = (empty_space - columns_gap) // 2
 
     def _on_frame_configure(self, e):
         # print(e.widget.winfo_width(), e.widget.winfo_reqwidth())
         self.grid_refresh()
-        self.grid_widgets(e.widget)
+        # Moving the window which holds the items keeps a resize from laying each of them out again.
+        e.widget.set_content_offset_x(self.content_offset_x)
+        if self.frame_states[e.widget].column_count != self.column_count:
+            self.grid_widgets(e.widget)
         self._queue_visible_previews(e.widget)
