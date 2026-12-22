@@ -2,6 +2,7 @@ from enum import Enum
 import tkinter as tk
 from pathlib import Path
 
+from gui_collect.backend.analysis.frame_analysis_folders import is_frame_analysis_folder
 from gui_collect.backend.config.Config import Config
 
 from ..data import Page
@@ -53,7 +54,7 @@ class MainPage(tk.Frame):
         path = Path(text)
 
         # Check if current directory is a frame analysis in which case the parent is 3dm's
-        if "FrameAnalysis" in path.name and (path / "log.txt").exists():
+        if is_frame_analysis_folder(path):
             self.cfg.game[self.variant.value].frame_analysis_parent_path = str(
                 path.parent
             )

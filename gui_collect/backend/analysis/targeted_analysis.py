@@ -3,9 +3,21 @@ import logging
 from pathlib import Path
 from typing import Sequence
 
+from .builtin_shaders import BuiltinShader, builtin_shaders
+from .skinning_resolver import CapturePoint
+
 
 logger = logging.getLogger(__name__)
 _filepath = Path("include", "auto_generated.ini")
+
+# Must match the value the ShaderRegex block tests to run checktextureoverride on target hashes.
+TARGET_FILTER_INDEX = 70111102111
+# Capture inputs need other values so that mods' sections do not run twice for them.
+# 3dmigoto stores filter_index as a float, so these stay below 2^24 to remain distinct.
+INPUT_FILTER_INDEX_BASE = 7011100
+DUMP_OPTION_ORDER = ("dump_rt", "dump_tex", "dump_cb", "dump_vb", "txt", "buf")
+# GI picks textures by draw ID alone; the other games also look for a logged o0 render target.
+RENDER_TARGET_GAMES = frozenset({"zzz", "hsr", "hi3"})
 
 
 def get_include_path() -> Path:
@@ -33,26 +45,27 @@ def generate(
     export_name: str,
     model_hashes: Sequence[str],
     component_names: Sequence[str],
+    captures: Sequence[CapturePoint],
+    game: str,
     dump_rt: bool = True,
     force_dump_dds: bool = False,
     symlink: bool = False,
     share_dupes: bool = False,
+    use_builtin_shaders: bool = False,
 ) -> None:
+    run_lines = _target_run_lines(game, dump_rt, force_dump_dds)
+
     targeted_content = "\n\n".join([
         "\n".join([
             "[TextureOverrideModel{}]".format(i + 1),
             "hash = {}".format(model_hash),
             "match_priority = 0",
-            "filter_index = 70111102111",
+            "filter_index = {}".format(TARGET_FILTER_INDEX),
             "$model_{} = 1".format(i + 1),
             "if vb0 > 0 && ib > 0",
             "    $modded_model_{} = 1".format(i + 1),
             "endif",
-            "{}run = CommandListRT".format("; " if not dump_rt else ""),
-            "run = CommandListModel",
-            "run = CommandListTexture.jpg.dds"
-            if not force_dump_dds
-            else "run = CommandListTexture.dds",
+            *run_lines,
         ])
         for i, model_hash in enumerate(model_hashes)
     ])
@@ -125,19 +138,15 @@ def generate(
         + "endif\n"
     )
 
-    targeted = TARGETED
-    if symlink or share_dupes:
-        extra_options = "{}{}".format(
-            " symlink" if symlink else "", " share_dupes" if share_dupes else ""
-        )
+    extra_options = "{}{}".format(
+        " symlink" if symlink else "", " share_dupes" if share_dupes else ""
+    )
+    builtins = builtin_shaders(game) if use_builtin_shaders else []
 
-        targeted = "\n".join(
-            [
-                line if not line.startswith("analyse_options") else line + extra_options
-                for line in TARGETED.splitlines()
-            ]
-            + [""]
-        )
+    targeted = TARGETED
+    targeted += _shader_sections(captures, builtins, model_hashes, extra_options)
+    targeted += _preset_commands(game, extra_options)
+    targeted += TARGET_MODEL_HEADER
 
     with open(_filepath, "w") as f:
         f.write(targeted)
@@ -149,6 +158,120 @@ def generate(
         f.write(";-------------FILE END--------------\n")
 
     logger.info("Wrote targeted ini content to <PATH>%s</PATH>", _filepath.absolute())
+
+
+def _target_run_lines(game: str, dump_rt: bool, force_dump_dds: bool) -> list[str]:
+    rt_line = "{}run = CommandListRT".format("; " if not dump_rt else "")
+    return [
+        *([rt_line] if game in RENDER_TARGET_GAMES else []),
+        "run = CommandListModel",
+        "run = CommandListTexture.jpg.dds"
+        if not force_dump_dds
+        else "run = CommandListTexture.dds",
+    ]
+
+
+def _preset_commands(game: str, extra_options: str) -> str:
+    return "".join(
+        _append_extra_options(line, extra_options) + "\n"
+        for line in _preset_text(game).splitlines()
+    )
+
+
+def _preset_text(game: str) -> str:
+    rt_command = RT_PRESET_COMMAND if game in RENDER_TARGET_GAMES else ""
+    return MODEL_PRESET_COMMAND + rt_command + TEXTURE_PRESET_COMMANDS
+
+
+def _append_extra_options(line: str, extra_options: str) -> str:
+    is_analyse_options = line.lstrip().startswith("analyse_options")
+    return line + extra_options if is_analyse_options else line
+
+
+def _shader_sections(
+    captures: Sequence[CapturePoint],
+    builtins: Sequence[BuiltinShader],
+    model_hashes: Sequence[str],
+    extra_options: str,
+) -> str:
+    # A hash can only have one section, and a built-in one dumps everything its captures would.
+    builtin_hashes = {shader.shader_hash for shader in builtins}
+    captures = [c for c in captures if c.shader_hash not in builtin_hashes]
+
+    return _capture_sections(captures, model_hashes, extra_options) + "".join(
+        _builtin_section(shader, extra_options) + "\n" for shader in builtins
+    )
+
+
+def _builtin_section(shader: BuiltinShader, extra_options: str) -> str:
+    return "\n".join([
+        f"[ShaderOverride{shader.section}]",
+        f"hash = {shader.shader_hash}",
+        "allow_duplicate_hash = overrule",
+        _append_extra_options(f"analyse_options = {shader.dump_options}", extra_options),
+        "",
+    ])
+
+
+def _capture_sections(
+    captures: Sequence[CapturePoint], model_hashes: Sequence[str], extra_options: str
+) -> str:
+    # A hash can only have one section, and target hashes already have theirs.
+    input_hashes = sorted({c.input_hash for c in captures} - set(model_hashes))
+    filter_indices = dict.fromkeys(model_hashes, TARGET_FILTER_INDEX) | {
+        input_hash: INPUT_FILTER_INDEX_BASE + i for i, input_hash in enumerate(input_hashes)
+    }
+
+    shaders: dict[str, list[CapturePoint]] = {}
+    for capture in captures:
+        shaders.setdefault(capture.shader_hash, []).append(capture)
+
+    sections = [
+        _shader_section(shader_hash, points, filter_indices, extra_options)
+        for shader_hash, points in shaders.items()
+    ] + [
+        _input_section(input_hash, filter_indices[input_hash])
+        for input_hash in input_hashes
+    ]
+    return "\n;----------TARGET SHADERS-----------\n" + "".join(s + "\n" for s in sections)
+
+
+def _shader_section(
+    shader_hash: str,
+    captures: Sequence[CapturePoint],
+    filter_indices: dict[str, int],
+    extra_options: str,
+) -> str:
+    blocks: dict[tuple[str, int], frozenset[str]] = {}
+    for capture in captures:
+        condition = (capture.slot, filter_indices[capture.input_hash])
+        blocks[condition] = blocks.get(condition, frozenset()) | capture.dump_options
+
+    lines = [
+        f"[ShaderOverrideCapture{shader_hash}]",
+        f"hash = {shader_hash}",
+        "allow_duplicate_hash = overrule",
+    ]
+
+    for (slot, filter_index), options in blocks.items():
+        dump_options = " ".join(o for o in DUMP_OPTION_ORDER if o in options)
+        lines += [
+            f"if {slot} == {filter_index}",
+            _append_extra_options(f"    analyse_options = {dump_options}", extra_options),
+            "endif",
+        ]
+
+    return "\n".join(lines) + "\n"
+
+
+def _input_section(input_hash: str, filter_index: int) -> str:
+    return "\n".join([
+        f"[TextureOverrideCaptureInput{input_hash}]",
+        f"hash = {input_hash}",
+        "match_priority = 0",
+        f"filter_index = {filter_index}",
+        "",
+    ])
 
 
 TARGETED = """
@@ -176,98 +299,28 @@ if !$costume_mods
         checktextureoverride = ib
     endif
 endif
+"""
 
-;----------TARGET SHADERS-----------
-[ShaderOverridePose]
-; GI+HI Pose Shader One
-hash = 653c63ba4a73ca8b
-allow_duplicate_hash = overrule
-analyse_options = dump_vb txt buf
-
-[ShaderOverridePose1]
-; ZZZ+SR Pose Shader One
-hash = e8425f64cfb887cd
-allow_duplicate_hash = overrule
-analyse_options = dump_vb txt buf
-
-[ShaderOverridePose2]
-; ZZZ+SR Pose Shader Two
-hash = a0b21a8e787c5a98
-allow_duplicate_hash = overrule
-analyse_options = dump_vb txt buf
-
-[ShaderOverridePose3]
-; ZZZ+SR Pose Shader Three
-hash = 9684c4091fc9e35a
-allow_duplicate_hash = overrule
-analyse_options = dump_vb txt buf
-
-[ShaderOverridePose4]
-; HI3 part 2
-hash = 10905ed856e6b621
-allow_duplicate_hash = overrule
-analyse_options = dump_vb txt buf
-
-[ShaderOverridePose5]
-; HI Pose Shader One
-hash = 4123d77c48627b98
-allow_duplicate_hash = overrule
-analyse_options = dump_vb txt buf
-
-[ShaderOverrideShapekey.CS_SK_ZZZ]
-hash = 743108cc03f39cbf
-allow_duplicate_hash = overrule
-analyse_options = dump_rt dump_tex dump_cb buf txt
-
-[ShaderOverride.HSR.CS.GodKnows]
-hash = f72bbc44b525a73a
-allow_duplicate_hash = overrule
-analyse_options = dump_rt dump_tex dump_cb buf txt
-
-[ShaderOverride.HSR.CS.Shapekey]
-hash = 893b6d8f0a84ca0d
-allow_duplicate_hash = overrule
-analyse_options = dump_rt dump_tex dump_cb buf txt
-
-[ShaderOverride.HSR.CS.SingleSK4VGs]
-hash = fee307b98a965c16
-allow_duplicate_hash = overrule
-analyse_options = dump_rt dump_tex dump_cb buf txt
-
-[ShaderOverride.HSR.CS.MultiNoSK4VGs]
-hash = 1c932707d4d8df41
-allow_duplicate_hash = overrule
-analyse_options = dump_rt dump_tex dump_cb buf txt
-
-[ShaderOverride.HSR.CS.MultiYesSK4VGs]
-hash = d50694eedd2a8595
-allow_duplicate_hash = overrule
-analyse_options = dump_rt dump_tex dump_cb buf txt
-
-[ShaderOverride.HSR.CS.Multi1VGs]
-hash = 4d9c23fd387846c7
-allow_duplicate_hash = overrule
-analyse_options = dump_rt dump_tex dump_cb buf txt
-
-[ShaderOverride.HSR.CS.Multi2VGs]
-hash = c9f2b46571d22858
-allow_duplicate_hash = overrule
-analyse_options = dump_rt dump_tex dump_cb buf txt
-
-
+MODEL_PRESET_COMMAND = """
 ;----------PRESET COMMANDS----------
 [CommandListModel]
 analyse_options = dump_ib dump_vb txt buf
 
-[CommandListRT]
+"""
+
+RT_PRESET_COMMAND = """[CommandListRT]
 analyse_options = dump_rt
 
-[CommandListTexture.jpg.dds]
+"""
+
+TEXTURE_PRESET_COMMANDS = """[CommandListTexture.jpg.dds]
 analyse_options = dump_tex
 
 [CommandListTexture.dds]
 analyse_options = dump_tex dds
+"""
 
+TARGET_MODEL_HEADER = """
 ;------------TARGET MODEL----------
 """
 

@@ -1,10 +1,10 @@
 import logging
-import os
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog
 from tkinter.font import Font
 
+from gui_collect.backend.analysis.frame_analysis_folders import list_frame_analysis_folders
 from gui_collect.backend.config.Config import Config
 from gui_collect.common.file_explorer import _SYSTEM
 from .data import Page
@@ -112,16 +112,9 @@ class AddressFrame(tk.Frame):
             "Looking for latest frame analysis in <PATH>%s</PATH>",
             str(frame_analysis_parent_path),
         )
-        frame_analysis_paths = sorted(
-            [
-                f
-                for f in frame_analysis_parent_path.iterdir()
-                if "FrameAnalysis" in f.name and (f / "log.txt").exists()
-            ],
-            key=os.path.getctime,
-        )
-        if len(frame_analysis_paths) > 0:
-            self.set_path(str(frame_analysis_paths[-1]))
+        frame_analysis_paths = list_frame_analysis_folders(frame_analysis_parent_path)
+        if frame_analysis_paths:
+            self.set_path(str(frame_analysis_paths[0]))
         else:
             self.set_path(saved_path)
 

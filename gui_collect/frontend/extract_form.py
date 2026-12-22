@@ -25,6 +25,11 @@ from gui_collect.backend.analysis.structs import (
 )
 from gui_collect.backend.utils import is_valid_hash
 from gui_collect.backend.analysis import targeted_analysis
+from gui_collect.backend.analysis.frame_analysis_folders import list_frame_analysis_folders
+from gui_collect.backend.analysis.skinning_resolver import (
+    ResolvedTarget,
+    resolve_targets,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -38,6 +43,42 @@ class ExtractionInput(NamedTuple):
     path: Path
 
 
+def _report_targeted_ini(
+    resolved: dict[str, ResolvedTarget], missing: list[str], untraced: set[str]
+) -> None:
+    for target_hash, target in resolved.items():
+        passes = len(target.capture_points)
+        logger.info(
+            "[%s] found in <PATH>%s</PATH>: skinning passes: %d",
+            target_hash,
+            target.folder.name,
+            passes,
+        )
+        # With a missing hash, the built-in pose shaders may supply this data.
+        if not passes and not missing:
+            logger.warning(
+                "<WARNING>No pose pass was found for %s. This is expected only for static meshes. "
+                "A skinned mesh dumped with this ini will lack position and blend data.</WARNING>",
+                target_hash,
+            )
+
+    if missing:
+        _report_builtin_hashes(
+            "Not seen in a recent dump, using the built-in shader list: %s",
+            [h for h in missing if h not in untraced],
+        )
+        _report_builtin_hashes(
+            "Seen in a dump but not traced to a shader, using the built-in shader list: %s",
+            [h for h in missing if h in untraced],
+        )
+        logger.info("Reload the ini in game and take a frame analysis.")
+
+
+def _report_builtin_hashes(message: str, hashes: list[str]) -> None:
+    if hashes:
+        logger.info(message, ", ".join(hashes))
+
+
 class ExtractForm(tk.Frame):
     def __init__(self, parent, variant, *args, **kwargs):
         tk.Frame.__init__(self, parent)
@@ -46,6 +87,7 @@ class ExtractForm(tk.Frame):
         self.parent = parent
         self.variant = variant
         self._extraction_active = False
+        self._targeted_request = 0
 
         self.accent_color = GAME_ACCENT_MAPPING[self.variant.value]
 
@@ -381,19 +423,75 @@ class ExtractForm(tk.Frame):
             logger.error("Targeted Ini Generation Aborted! No valid hashes provided.")
             return
 
-        targeted_options = self.cfg.data.game[self.variant.value].targeted_options
-        targeted_analysis.generate(
-            inputs.name,
-            inputs.hashes,
-            inputs.component_names,
-            dump_rt=targeted_options.dump_rt,
-            force_dump_dds=targeted_options.force_dump_dds,
-            symlink=targeted_options.symlink,
-            share_dupes=targeted_options.share_dupes,
+        inputs = inputs._replace(hashes=[h.lower() for h in inputs.hashes])
+        game = self.variant.value
+        parent_path = self.cfg.data.game[game].frame_analysis_parent_path
+        reverse_shapekeys = self._reverse_shapekeys()
+
+        def resolve() -> tuple[dict[str, ResolvedTarget], set[str]]:
+            folders = []
+            if parent_path and Path(parent_path).exists():
+                folders = list_frame_analysis_folders(Path(parent_path))
+            elif parent_path:
+                logger.warning(
+                    "<WARNING>The frame analysis path <PATH>%s</PATH> does not exist. "
+                    "Using the built-in shader list.</WARNING>",
+                    parent_path,
+                )
+
+            return resolve_targets(folders, inputs.hashes, game, reverse_shapekeys)
+
+        self._targeted_request += 1
+        request = self._targeted_request
+        self.winfo_toplevel().submit_extraction(
+            resolve, lambda future: self._write_targeted_ini(request, inputs, future)
         )
 
+    def _write_targeted_ini(
+        self,
+        request: int,
+        inputs: ExtractionInput,
+        future: Future[tuple[dict[str, ResolvedTarget], set[str]]],
+    ) -> None:
+        try:
+            resolved, untraced = future.result()
+
+            # Newer Generate, Clear or a page change makes this result stale.
+            if request != self._targeted_request or self.state.active_page != self.variant:
+                logger.info("Discarded an outdated targeted ini request.")
+                return
+
+            missing = [h for h in inputs.hashes if h not in resolved]
+            targeted_options = self.cfg.data.game[self.variant.value].targeted_options
+            capture_points = [
+                p for h in inputs.hashes if h in resolved for p in resolved[h].capture_points
+            ]
+            targeted_analysis.generate(
+                inputs.name,
+                inputs.hashes,
+                inputs.component_names,
+                capture_points,
+                dump_rt=targeted_options.dump_rt,
+                force_dump_dds=targeted_options.force_dump_dds,
+                symlink=targeted_options.symlink,
+                share_dupes=targeted_options.share_dupes,
+                use_builtin_shaders=bool(missing),
+            )
+            _report_targeted_ini(resolved, missing, untraced)
+        except Exception:
+            logger.exception("Targeted Ini Generation Failed!")
+
     def clear_targeted_dump_ini(self):
+        self._targeted_request += 1
         targeted_analysis.clear()
+
+    def _reverse_shapekeys(self) -> bool:
+        game = self.variant.value
+        return (
+            self.cfg.data.reverse_shapekeys_hsr
+            if game == "hsr"
+            else self.cfg.data.reverse_shapekeys_zzz if game == "zzz" else False
+        )
 
     def start_extraction(self) -> None:
         if self._extraction_active:
@@ -418,11 +516,7 @@ class ExtractForm(tk.Frame):
             return
 
         game = self.variant.value
-        reverse_shapekeys = (
-            self.cfg.data.reverse_shapekeys_hsr
-            if game == "hsr"
-            else self.cfg.data.reverse_shapekeys_zzz if game == "zzz" else False
-        )
+        reverse_shapekeys = self._reverse_shapekeys()
 
         def analyze() -> tuple[FrameAnalysis, Optional[list[Component]]]:
             frame = FrameAnalysis(inputs.path)
@@ -475,6 +569,7 @@ class ExtractForm(tk.Frame):
                 extracted_components,
                 textures_component_idx,
                 finish_extraction_callback=self.finish_extraction,
+                game=self.variant.value,
             )
             self.parent.show_texture_picker()
             self.parent.texture_picker.focus_set()

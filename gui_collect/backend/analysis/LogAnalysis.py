@@ -7,6 +7,7 @@ from typing import Optional
 
 from gui_collect.backend.utils.buffer_utils.structs import BufferType
 
+from .log_cache import load_parsed_log
 from .structs import Component, ID_Data, Texture, TextureSource
 
 
@@ -15,10 +16,13 @@ logger = logging.getLogger(__name__)
 
 
 class LogAnalysis:
-    def __init__(self, frame_analysis_path: Path) -> None:
+    def __init__(self, frame_analysis_path: Path, require_files: bool = True) -> None:
+        # Tracing from the log alone must work on a folder that holds no dumped files.
+        self.require_files = require_files
         self.frame_analysis_path = frame_analysis_path
-        self.log_data = parse_frame_analysis_log_file(
-            self.frame_analysis_path / "log.txt"
+        # Shared with other instances through the cache, so it must stay read-only.
+        self.log_data = load_parsed_log(
+            self.frame_analysis_path / "log.txt", parse_frame_analysis_log_file
         )
 
         self._hash_types: dict[str, BufferType] = {}
@@ -76,7 +80,8 @@ class LogAnalysis:
             self.set_textures_id(extract_component, game)
             self.collect_textures(extract_component)
 
-        self.check_analysis(extract_component)
+        if self.require_files:
+            self.check_analysis(extract_component)
         logger.info("Log Based Extraction Done: {:.6}s".format(time.time() - st))
 
     def _index_draws(self) -> None:
@@ -154,7 +159,7 @@ class LogAnalysis:
             if ib_first_index not in component.draw_data:
                 component.draw_data[ib_first_index] = {id: ID_Data(vs_hash, ps_hash)}
                 ib_filepath = self.compile_ib_filepath(id, ib_hash, vs_hash, ps_hash)
-                if not ib_filepath.exists():
+                if self.require_files and not ib_filepath.exists():
                     logger.error(
                         "ERROR: <PATH>%s</PATH> does not exist in the frame analysis folder.",
                         ib_filepath.name,
@@ -519,7 +524,7 @@ class LogAnalysis:
                 # Default marking_actions at the time of writing does NOT include `dump_cb`
                 # If constant buffers are indeed missing, warn the user and give up on
                 # shapekeys for this extraction
-                if not cb_filepath_buf.exists():
+                if self.require_files and not cb_filepath_buf.exists():
                     logger.warning(
                         "<PATH>%s</PATH> does not exist. Discovered shapekey data cannot be extracted!",
                         cb_filepath_buf.name,
@@ -563,28 +568,35 @@ class LogAnalysis:
                         component.tex_index_id[first_index] = draw_call_id
                         break
 
-            # Default to first draw id if no good draw id can be found
+            # No good draw id: GI defaults to the first one.
+            # Other games avoid picking a depth pass without textures.
             else:
-                component.tex_index_id[first_index] = next(
-                    iter(component.draw_data[first_index])
+                draw_ids = component.draw_data[first_index]
+                component.tex_index_id[first_index] = (
+                    next(iter(draw_ids))
+                    if game == "gi"
+                    else max(draw_ids, key=self._count_texture_slots)
                 )
+
+    def _count_texture_slots(self, draw_id: str) -> int:
+        candidates = self._texture_candidates(draw_id)
+        return len({int(info["texture_slot"]) for info in candidates.values()})
+
+    def _texture_candidates(self, draw_id: str) -> dict[Path, dict]:
+        draw = self.log_data[draw_id]
+        candidates = {
+            Path(path): info for path, info in draw.get("textures", {}).items()
+            if Path(path).is_file()
+        }
+
+        # Some dumps omit texture lines or encode filenames incorrectly.
+        return candidates or self._textures_from_directory(draw_id, draw)
 
     def collect_textures(self, component: Component) -> None:
         for draws in component.draw_data.values():
             for draw_id, data in draws.items():
-                draw = self.log_data[draw_id]
-                logged = draw.get("textures", {})
-                candidates = {
-                    Path(path): info for path, info in logged.items()
-                    if Path(path).is_file()
-                }
-
-                # Some dumps omit texture lines or encode filenames incorrectly.
-                if not candidates:
-                    candidates = self._textures_from_directory(draw_id, draw)
-
                 by_slot = {}
-                for path, info in candidates.items():
+                for path, info in self._texture_candidates(draw_id).items():
                     slot = int(info["texture_slot"])
                     previous = by_slot.get(slot)
                     if previous is not None:
@@ -600,7 +612,7 @@ class LogAnalysis:
 
                     by_slot[slot] = (path, info)
 
-                dhashes = draw.get("texture_dhashes", {})
+                dhashes = self.log_data[draw_id].get("texture_dhashes", {})
                 data.textures = [
                     self._make_texture(*by_slot[slot], dhashes=dhashes)
                     for slot in sorted(by_slot)
@@ -831,13 +843,24 @@ def parse_frame_analysis_log_file(log_path: Path):
     return None
 
 
+LOG_DRAW_ID_PATTERN = re.compile(r"\d{6}")
+LOG_BINDING_PATTERN = re.compile(r"^\s*(.*):(?: view=0x.*?)? resource=.*? hash=(.*)$")
+LOG_HASH_PATTERN = re.compile(r"hash=([a-f0-9]+)")
+LOG_DRAW_ARGUMENT_PATTERN = re.compile(r"\b([a-z]+):(.+?\b)", re.IGNORECASE)
+
+
 def _parse_log(log_path: Path, encoding: str):
     log_data = {}
     with open(log_path, "r", encoding=encoding) as log_file:
         log_file.readline()  # skip first line
 
-        while line := log_file.readline():
-            if m := re.match(r"\d{6}", line):
+        # A binding block ends at the first line that is not a binding:
+        # that line is already read, so it is carried into the next iteration.
+        lookahead = ""
+        while line := lookahead or log_file.readline():
+            lookahead = ""
+
+            if m := LOG_DRAW_ID_PATTERN.match(line):
                 draw_id = m.group()
                 if draw_id not in log_data:
                     log_data[draw_id] = {}
@@ -914,16 +937,12 @@ def _parse_log(log_path: Path, encoding: str):
                     if keyword not in log_data[draw_id]:
                         log_data[draw_id][keyword] = {}
 
-                    pos = log_file.tell()
                     line = log_file.readline()
-                    while s := re.match(
-                        r"^\s*(.*):(?: view=0x.*?)? resource=.*? hash=(.*)$", line
-                    ):
+                    while s := LOG_BINDING_PATTERN.match(line):
                         slot, fields = s.groups()
                         _parse_resource_binding(log_data[draw_id], keyword, slot, fields)
-                        pos = log_file.tell()
                         line = log_file.readline()
-                    log_file.seek(pos)
+                    lookahead = line
 
                 elif keyword in ["CopyResource"]:
                     # CopyResource could be called multiple times in the same call with distinct key pairs (src, dst)
@@ -940,17 +959,15 @@ def _parse_log(log_path: Path, encoding: str):
                     "VSSetShader",
                     "CSSetShader",
                 ]:
-                    hash_match = re.search(r"hash=([a-f0-9]+)", line)
+                    hash_match = LOG_HASH_PATTERN.search(line)
                     if not hash_match:
                         continue
                     # assert(keyword not in log_data[draw_id])
                     log_data[draw_id][keyword] = hash_match.group(1)
 
                 elif keyword in ["DrawIndexedInstanced", "DrawIndexed"]:
-                    args = re.findall(
-                        r"\b([a-z]+):(.+?\b)",
-                        line.split("(")[1].split(")")[0],
-                        flags=re.IGNORECASE,
+                    args = LOG_DRAW_ARGUMENT_PATTERN.findall(
+                        line.split("(")[1].split(")")[0]
                     )
                     assert keyword not in log_data[draw_id]
                     log_data[draw_id][keyword] = {arg[0]: arg[1] for arg in args}
