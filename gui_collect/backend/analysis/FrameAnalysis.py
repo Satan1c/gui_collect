@@ -47,8 +47,22 @@ from .structs import CollectionOptions, Component, ComponentTextures, ShapekeyOf
 logger = logging.getLogger(__name__)
 
 
+HALF_FLOAT_ATTRIBUTE = re.compile(r"(?:[RGBA]16)+_FLOAT")
+HALF_EXPONENT_MASK = 0x7C00
+HALF_MANTISSA_MASK = 0x03FF
+
+# High bytes whose exponent bits are not all set: such a half float is neither NaN nor infinite.
+FINITE_HALF_HIGH_BYTES = bytes(
+    high for high in range(256) if (high << 8) & HALF_EXPONENT_MASK != HALF_EXPONENT_MASK
+)
+
+# Formats whose bytes can be copied because decoding and re-encoding gives them back.
+# Half floats holding a NaN are the exception: Python older than 3.14 changes NaN payloads.
 RAW_ATTRIBUTE = re.compile(
-    r"(?:(?:[RGBA]8)+|(?:[RGBA]16)+|(?:[RGBA]32)+)_(?:UINT|SINT)|(?:[RGBA]32)+_FLOAT"
+    r"(?:(?:[RGBA]8)+|(?:[RGBA]16)+|(?:[RGBA]32)+)_(?:UINT|SINT)"
+    r"|(?:(?:[RGBA]8)+|(?:[RGBA]16)+)_(?:UNORM|SNORM)"
+    r"|(?:[RGBA]32)+_FLOAT"
+    r"|" + HALF_FLOAT_ATTRIBUTE.pattern
 )
 
 
@@ -422,7 +436,9 @@ def _build_vertex_buffer(
         raw_buffers = [
             (source.path.read_bytes(), source.stride, source.elements) for source in inputs
         ]
-        if all(len(data) == vertex_count * stride for data, stride, _ in raw_buffers):
+        if all(len(data) == vertex_count * stride for data, stride, _ in raw_buffers) and not any(
+            _has_half_nan(*raw_buffer) for raw_buffer in raw_buffers
+        ):
             return interleave_binary_buffers(raw_buffers, vertex_count)
 
     buffers: list[VertexBuffer] = []
@@ -438,6 +454,34 @@ def _build_vertex_buffer(
     if binary_export:
         return merge_buffers_binary(buffers, layouts)
     return merge_buffers(buffers, layouts), None
+
+
+def _has_half_nan(data: bytes, stride: int, elements: list[BufferElement]) -> bool:
+    offset = 0
+    for element in elements:
+        if HALF_FLOAT_ATTRIBUTE.fullmatch(element.Format):
+            for start in range(offset, offset + element.ByteWidth, 2):
+                if _column_has_half_nan(data, stride, start):
+                    return True
+
+        offset += element.ByteWidth
+
+    return False
+
+
+def _column_has_half_nan(data: bytes, stride: int, start: int) -> bool:
+    """Check the little-endian half float found at `start` in every row."""
+    high_bytes = data[start + 1 :: stride]
+
+    # Deleting bytes runs in C, so a column without NaN or infinity costs no Python loop.
+    if not high_bytes.translate(None, delete=FINITE_HALF_HIGH_BYTES):
+        return False
+
+    values = (high << 8 | low for low, high in zip(data[start::stride], high_bytes))
+    return any(
+        value & HALF_EXPONENT_MASK == HALF_EXPONENT_MASK and value & HALF_MANTISSA_MASK
+        for value in values
+    )
 
 
 def _infer_position_stride(position_path: Path, blend_path: Path) -> int:
