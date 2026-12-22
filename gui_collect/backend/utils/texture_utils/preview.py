@@ -1,14 +1,16 @@
 import logging
-import struct
 import subprocess
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from gui_collect.common.file_explorer import _SYSTEM
 
 from ...analysis.structs import Texture
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 logger = logging.getLogger(__name__)
 
@@ -32,51 +34,36 @@ def read_preview(texture: Texture, max_width: int, temp_dir: Path) -> Optional[P
 def _pillow_preview(path: Path, max_width: int) -> PreviewData:
     from PIL import Image
 
-    with Image.open(path) as image:
-        width, height = get_max_fit(*image.size, max_width)
-        packed = (
-            _read_packed_dds_rgba(path, image.width, image.height)
-            if image.format == "DDS"
-            else None
-        )
-        if packed is not None:
-            image_data = Image.frombytes("RGBA", image.size, packed)
-            rgb = image_data.convert("RGB")
-        else:
+    from .dds_decode import (
+        decode_sampled_blocks,
+        read_image_bytes,
+        read_uncompressed_rgb,
+    )
+
+    data = read_image_bytes(path)
+    rgb = read_uncompressed_rgb(data)
+    if rgb is not None:
+        return _encode_preview(rgb, get_max_fit(*rgb.size, max_width))
+
+    with Image.open(BytesIO(data)) as image:
+        size = get_max_fit(*image.size, max_width)
+
+        rgb = decode_sampled_blocks(data, image, size)
+        if rgb is None:
             rgb = image.convert("RGB")
-        if rgb.size != (width, height):
-            rgb = rgb.resize((width, height), Image.Resampling.NEAREST)
-
-        output = BytesIO()
-        rgb.save(output, format="PNG")
-        return output.getvalue(), width, height
+        return _encode_preview(rgb, size)
 
 
-def _read_packed_dds_rgba(path: Path, width: int, height: int) -> Optional[bytes]:
-    # The raw path only accepts a single tightly packed legacy RGBA surface.
-    # Other masks, row pitches, mip levels, and DDS variants use Pillow's decoder.
-    with path.open("rb") as source:
-        header = source.read(128)
-        if len(header) != 128 or header[:4] != b"DDS ":
-            return None
+def _encode_preview(rgb: "Image.Image", size: tuple[int, int]) -> PreviewData:
+    from PIL import Image
 
-        fields = struct.unpack("<31I", header[4:])
-        header_size, flags, stored_height, stored_width, pitch, depth, mipmaps = fields[:7]
-        pixel_format = fields[18:26]
-        if (
-            header_size != 124
-            or not flags & 8
-            or (stored_width, stored_height, pitch) != (width, height, width * 4)
-            or depth > 1
-            or mipmaps > 1
-            or fields[27] != 0
-            or pixel_format != (32, 65, 0, 32, 0xFF, 0xFF00, 0xFF0000, 0xFF000000)
-        ):
-            return None
+    if rgb.size != size:
+        rgb = rgb.resize(size, Image.Resampling.NEAREST)
 
-        size = width * height * 4
-        pixels = source.read(size + 1)
-        return pixels if len(pixels) == size else None
+    # PPM loads into Tk about twice as fast as PNG, and the preview has no alpha.
+    output = BytesIO()
+    rgb.save(output, format="PPM")
+    return output.getvalue(), *size
 
 
 def _directx_preview(

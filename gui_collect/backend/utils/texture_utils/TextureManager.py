@@ -1,4 +1,5 @@
 import logging
+import os
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -10,7 +11,9 @@ from .preview import PreviewData, read_preview
 
 logger = logging.getLogger(__name__)
 
-PREVIEW_WORKERS = 4
+MAX_PREVIEW_WORKERS = 8
+FALLBACK_CPU_COUNT = 4
+PREVIEW_WORKERS = min(MAX_PREVIEW_WORKERS, os.cpu_count() or FALLBACK_CPU_COUNT)
 
 PreviewKey = tuple[Path, int, int, int, int]
 Preview = tuple[PhotoImage, int, int]
@@ -95,7 +98,7 @@ class TextureManager:
                 result = future.result()
                 if result is not None:
                     data, width, height = result
-                    image = PhotoImage(master=self.root, data=data, format="png")
+                    image = PhotoImage(master=self.root, data=data)
                     preview = (image, width, height)
             except (TclError, OSError):
                 logger.debug("Could not load thumbnail for %s", key[0], exc_info=True)
