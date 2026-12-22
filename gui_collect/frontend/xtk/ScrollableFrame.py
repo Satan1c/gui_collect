@@ -1,9 +1,16 @@
 import tkinter as tk
 import tkinter.ttk as ttk
 
-# TODO: whole class is scuff
-platform = "Windows"
+WHEEL_EVENTS = ("<MouseWheel>", "<Button-4>", "<Button-5>")
+# Fraction of the content scrolled by one wheel notch
+WHEEL_SPEED = 1 / 6
+# event.delta of one wheel notch on Windows
+WHEEL_DELTA = 120
+# These scroll themselves through their class bindings
+SELF_SCROLLING_CLASSES = ("Listbox", "Text")
 
+
+# TODO: whole class is scuff
 
 # Tkinter has no elegant way to implement scrollable frames and it obviously isn't built in
 # Adapted from https://stackoverflow.com/a/76513452
@@ -14,13 +21,12 @@ class ScrollableFrame(tk.Frame):
     Add content to the scrollable area by making self.interior the root object.
     """
 
-    def __init__(
-        self, parent, scrollable_parent=None, scrollbar_pad_x=(0, 0), *args, **kwargs
-    ):
+    def __init__(self, parent, scrollbar_pad_x=(0, 0), *args, **kwargs):
         tk.Frame.__init__(self, parent)
         self.config(*args, **kwargs)
         self.parent = parent
-        self.scrollable_parent = scrollable_parent
+        # Scroll distance smaller than a pixel, which Tk would round away
+        self._pending_pixels = 0.0
 
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
@@ -70,9 +76,9 @@ class ScrollableFrame(tk.Frame):
         self.interior.bind("<Configure>", self._on_interior_configure)
         self._canvas.bind("<Configure>", self._on_canvas_configure)
 
-        # Bind mousewheel when the mouse is hovering the canvas
-        self._canvas.bind("<Enter>", self._bind_to_mousewheel)
-        self._canvas.bind("<Leave>", self._unbind_from_mousewheel)
+        _bind_wheel_events(self._root())
+        for sequence in WHEEL_EVENTS:
+            self._scrollbar.bind(sequence, self._on_scrollbar_wheel)
 
     def yview_wrapper(self, *args):
         # logging.getLogger().debug(f"yview_wrapper({args})")
@@ -104,47 +110,91 @@ class ScrollableFrame(tk.Frame):
                 self._canvas_frame, width=self._canvas.winfo_width()
             )
 
-    def _on_mousewheel(self, event, scroll=None):
-        """
-        Can handle windows or linux
-        """
-        speed = 1 / 6
-        if platform == "linux" or platform == "linux2":
-            fraction = self._scrollbar.get()[0] + scroll * speed
-        else:
-            units = event.delta / 120
-            fraction = self._scrollbar.get()[0] - units * speed
+    def scroll_by_wheel(self, event):
+        notches = _wheel_notches(event)
 
-        fraction = max(0, fraction)
-        self._canvas.yview_moveto(fraction)
-
-    def _bind_to_mousewheel(self, event):
-        # print('Bind_all', self.winfo_name())
-
-        if self.scrollable_parent:
+        # Whole notches span many pixels, so Tk can round them itself.
+        if notches % 1 == 0:
+            self._pending_pixels = 0.0
+            self._scroll_by_fraction(-notches * WHEEL_SPEED)
             return
-            # self.scrollable_parent._unbind_from_mousewheel(None)
 
-        if platform == "linux" or platform == "linux2":
-            self._canvas.bind_all(
-                "<MouseWheel>", lambda e: self._on_mousewheel(e, scroll=-1)
-            )
-            self._canvas.bind_all(
-                "<Button-5>", lambda e: self._on_mousewheel(e, scroll=1)
-            )
-        else:
-            self.bind_all("<MouseWheel>", self._on_mousewheel)
-            # self.bind_class
+        self._scroll_by_small_step(-notches * WHEEL_SPEED)
 
-    def _unbind_from_mousewheel(self, event):
-        # print('Unbind_all', self.winfo_name())
+    def _scroll_by_small_step(self, step):
+        height = self.interior.winfo_reqheight()
+        distance = step * height
 
-        if self.scrollable_parent:
+        if distance * self._pending_pixels < 0:
+            self._pending_pixels = 0.0
+
+        # Distance must not build up against an edge.
+        top, bottom = self._canvas.yview()
+        if (distance < 0 and top <= 0) or (distance > 0 and bottom >= 1):
+            self._pending_pixels = 0.0
             return
-            # self.scrollable_parent._bind_to_mousewheel(None)
 
-        if platform == "linux" or platform == "linux2":
-            self._canvas.unbind_all("<Button-4>")
-            self._canvas.unbind_all("<Button-5>")
-        else:
-            self.unbind_all("<MouseWheel>")
+        self._pending_pixels += distance
+        pixels = int(self._pending_pixels)
+        if pixels:
+            self._pending_pixels -= pixels
+            self._scroll_by_fraction(pixels / height)
+
+    def _scroll_by_fraction(self, step):
+        fraction = self._canvas.yview()[0] + step
+        self._canvas.yview_moveto(max(0, fraction))
+
+    def _on_scrollbar_wheel(self, event):
+        self.scroll_by_wheel(event)
+
+        # The class binding would send "scroll" arguments,
+        # which yview_wrapper reads as a position.
+        return "break"
+
+
+def _bind_wheel_events(root):
+    """
+    Bind the wheel once per application: the frame to scroll is looked up on each event,
+    so destroyed frames leave no bindings behind.
+    """
+    if getattr(root, "_wheel_events_bound", False):
+        return
+
+    for sequence in WHEEL_EVENTS:
+        root.bind_all(sequence, _on_wheel, add="+")
+    root._wheel_events_bound = True
+
+
+def _on_wheel(event):
+    frame = _find_scrollable_frame(event.widget)
+    if frame:
+        frame.scroll_by_wheel(event)
+
+
+def _find_scrollable_frame(widget):
+    # Stops at the window: a Toplevel's master may sit inside a frame of another window.
+    while isinstance(widget, tk.Widget):
+        if widget.winfo_class() in SELF_SCROLLING_CLASSES:
+            return None
+
+        # TextureTypeFrame subclasses ScrollableFrame without running its __init__.
+        if isinstance(widget, ScrollableFrame) and hasattr(widget, "_canvas"):
+            return widget
+
+        widget = widget.master
+
+    return None
+
+
+def _wheel_notches(event):
+    """
+    Return the wheel movement in notches, positive when scrolling up.
+    """
+    # X11 with Tk 8.6 reports the wheel as buttons 4 and 5.
+    if event.num == 4:
+        return 1
+    if event.num == 5:
+        return -1
+
+    # Kept fractional: macOS sends many small deltas, so a whole notch each is too fast.
+    return event.delta / WHEEL_DELTA
