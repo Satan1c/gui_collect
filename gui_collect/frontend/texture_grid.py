@@ -15,6 +15,9 @@ from gui_collect.backend.analysis.structs import Texture, Component
 
 logger = logging.getLogger(__name__)
 
+# Half a grid row: items are 272px high with 4px between rows
+WHEEL_STEP_PX = 138
+
 
 class TextureGrid(tk.Frame):
     def __init__(self, parent, get_ref, *args, **kwargs):
@@ -286,7 +289,7 @@ class TextureGrid(tk.Frame):
         if frames[draw_id] is not None:
             return
 
-        frame = ScrollableFrame(self, bg="#111")
+        frame = ScrollableFrame(self, bg="#111", wheel_step_px=WHEEL_STEP_PX)
         frame.grid(row=1, column=1, sticky="nsew")
         frame.lower()
 

@@ -1,5 +1,6 @@
 import tkinter as tk
 import tkinter.ttk as ttk
+from typing import Optional
 
 WHEEL_EVENTS = ("<MouseWheel>", "<Button-4>", "<Button-5>")
 # Fraction of the content scrolled by one wheel notch
@@ -19,12 +20,21 @@ class ScrollableFrame(tk.Frame):
     A scrollable frame with a scroll bar to the right, which can be moved using the mouse wheel.
 
     Add content to the scrollable area by making self.interior the root object.
+    One wheel notch scrolls wheel_step_px pixels, or a fraction of the content if None.
     """
 
-    def __init__(self, parent, scrollbar_pad_x=(0, 0), *args, **kwargs):
+    def __init__(
+        self,
+        parent,
+        scrollbar_pad_x=(0, 0),
+        *args,
+        wheel_step_px: Optional[int] = None,
+        **kwargs,
+    ):
         tk.Frame.__init__(self, parent)
         self.config(*args, **kwargs)
         self.parent = parent
+        self.wheel_step_px = wheel_step_px
         # Scroll distance smaller than a pixel, which Tk would round away
         self._pending_pixels = 0.0
 
@@ -116,10 +126,16 @@ class ScrollableFrame(tk.Frame):
         # Whole notches span many pixels, so Tk can round them itself.
         if notches % 1 == 0:
             self._pending_pixels = 0.0
-            self._scroll_by_fraction(-notches * WHEEL_SPEED)
+            self._scroll_by_fraction(-notches * self._notch_fraction())
             return
 
-        self._scroll_by_small_step(-notches * WHEEL_SPEED)
+        self._scroll_by_small_step(-notches * self._notch_fraction())
+
+    def _notch_fraction(self) -> float:
+        if self.wheel_step_px is None:
+            return WHEEL_SPEED
+
+        return self.wheel_step_px / self.interior.winfo_reqheight()
 
     def _scroll_by_small_step(self, step):
         height = self.interior.winfo_reqheight()
