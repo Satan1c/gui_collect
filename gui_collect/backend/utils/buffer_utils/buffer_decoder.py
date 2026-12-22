@@ -30,6 +30,13 @@ snorm8_pattern = re.compile(r"""(?:[RGBAD]8)+_SNORM""")
 snorm16_pattern = re.compile(r"""(?:[RGBAD]16)+_SNORM""")
 
 
+# Both cover one 40 byte record: a shapekey delta is a vertex index and 9 floats,
+# a position vertex starts with the 9 floats the delta applies to.
+SHAPEKEY_DELTA = struct.Struct("<L9f")
+SHAPEKEY_TARGET = struct.Struct("<9f")
+SHAPEKEY_STRIDE = 40
+
+
 def get_byte_width(dxgi_format: str) -> int:
     matches = re.findall(r"([0-9]+)", dxgi_format.split("_", maxsplit=1)[0])
     return sum([int(x) for x in matches]) // 8
@@ -180,8 +187,6 @@ def collect_binary_buffer_data(
 def reverse_applied_shapekeys(
     position_buffer, shapekey_buffer, shapekey_cb_paths: list[Path]
 ):
-    STRIDE = 40
-
     logger.info("Reversing Applied Shapkeys")
 
     prev_offset = 0
@@ -200,17 +205,35 @@ def reverse_applied_shapekeys(
         prev_offset = offset
         prev_count = vertex_count
 
-        for i in range(vertex_count):
-            idx, *s = struct.unpack_from(
-                "<L9f", shapekey_buffer, i * STRIDE + offset * STRIDE
-            )
-            base = struct.unpack_from("<9f", position_buffer, idx * STRIDE)
-
-            struct.pack_into(
-                "<9f",
-                position_buffer,
-                idx * STRIDE,
-                *[a - (b * multiplier) for a, b in zip(base, s)],
-            )
+        deltas = _shapekey_deltas(shapekey_buffer, offset, vertex_count)
+        _subtract_shapekey(position_buffer, deltas, multiplier)
 
     return position_buffer
+
+
+def _shapekey_deltas(shapekey_buffer, offset: int, vertex_count: int) -> memoryview:
+    start = offset * SHAPEKEY_STRIDE
+    size = vertex_count * SHAPEKEY_STRIDE
+    deltas = memoryview(shapekey_buffer)[start:start + size]
+
+    # A slice past the end is silently shorter, which would skip deltas.
+    if len(deltas) != size:
+        raise struct.error(f"Shapekey buffer is too short for {vertex_count} deltas at {offset}")
+
+    return deltas
+
+
+# A zero multiplier is not skipped: it still turns -0.0 into 0.0 and inf deltas into NaN.
+def _subtract_shapekey(position_buffer: bytearray, deltas: memoryview, multiplier: float) -> None:
+    # The 9 floats are written out: a zip and a list per delta doubles the loop time.
+    for idx, d0, d1, d2, d3, d4, d5, d6, d7, d8 in SHAPEKEY_DELTA.iter_unpack(deltas):
+        position = idx * SHAPEKEY_STRIDE
+        b0, b1, b2, b3, b4, b5, b6, b7, b8 = SHAPEKEY_TARGET.unpack_from(position_buffer, position)
+
+        SHAPEKEY_TARGET.pack_into(
+            position_buffer,
+            position,
+            b0 - (d0 * multiplier), b1 - (d1 * multiplier), b2 - (d2 * multiplier),
+            b3 - (d3 * multiplier), b4 - (d4 * multiplier), b5 - (d5 * multiplier),
+            b6 - (d6 * multiplier), b7 - (d7 * multiplier), b8 - (d8 * multiplier),
+        )
