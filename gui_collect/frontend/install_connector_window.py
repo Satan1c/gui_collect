@@ -1,10 +1,16 @@
+import os
 import re
 import logging
 import tkinter as tk
 
+from concurrent.futures import Future
+from functools import partial
 from pathlib import Path
+from threading import Event
+from typing import Optional
 
 from gui_collect.backend.analysis.targeted_analysis import get_include_path
+from gui_collect.frontend.style import ERROR_FG
 from gui_collect.frontend.xtk.FlatButton import FlatButton
 from gui_collect.frontend.xtk.PathPicker import PathPicker
 
@@ -25,6 +31,61 @@ def __iterate_ini_dir(root_path: Path):
             yield p
         else:
             yield from __iterate_ini_dir(p)
+
+
+def __find_installed_connector(
+    mods_path: Path, include_pattern: re.Pattern, checked: list[str], cancelled: Event
+) -> Optional[Path]:
+    """
+    Return the first enabled .ini which already includes the connector.
+
+    Runs on a worker thread, so it must not touch Tk.
+    Checked files are appended to `checked`, which keeps them if the scan fails part way.
+    """
+    for p in __iterate_ini_dir(mods_path):
+        if cancelled.is_set():
+            break
+        checked.append(">{}\n".format(str(p.relative_to(mods_path))))
+
+        try:
+            text = p.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            text = p.read_text(encoding="gb2312")
+
+        if include_pattern.search(text):
+            return p
+
+    return None
+
+
+def __relative_path(path: Path, start: Path) -> Path:
+    # Path.relative_to(walk_up=True) needs Python 3.12.
+    return Path(os.path.relpath(path, start))
+
+
+def __disable_install_button(install_button):
+    install_button.target_path = None
+    install_button.relative_path = None
+    if install_button.is_active:
+        install_button.disable()
+    install_button.default_args = {
+        "cursor": "left_ptr",
+        "bg": "#333",
+        "fg": "#666",
+    }
+    install_button.config(**install_button.default_args)
+
+
+def __remove_tagged_text(text_wdgt, tag: str):
+    ranges = text_wdgt.tag_ranges(tag)
+    if ranges:
+        text_wdgt.delete(*ranges)
+
+
+def __show_error(text_wdgt, message: str, error: Exception):
+    logger.error("%s", message, exc_info=error)
+    text_wdgt.insert(tk.END, "\n{}\n\n".format(message), "ERROR")
+    text_wdgt.see(tk.END)
 
 
 def __write_connector_ini(target_path: Path, relative_path: Path):
@@ -49,59 +110,93 @@ def open_install_connector_window(root):
     widgets = __create_options_frame(top_window, top_frame)
     options_frame, cancel_button, install_button = widgets
 
+    # Set to stop the latest scan and drop its result.
+    scan_cancelled = Event()
+
     def handle_path_change(mods_path: Path):
+        nonlocal scan_cancelled
+
         target_path = (mods_path) / "GUI_Collect_Connector.ini"
         include_path = get_include_path().absolute()
-        relative_path = include_path.absolute().relative_to(mods_path, walk_up=True)
-        include_pattern = re.compile(
-            r"^\s*include\s*=\s*{}$".format(re.escape(str(relative_path))),
-            flags=re.MULTILINE,
-        )
-
         text_wdgt.insert(
             tk.END,
             "Checking if valid connector is already installed in mods directory...\n",
             "GREEN",
         )
 
-        for p in __iterate_ini_dir(mods_path):
-            text_wdgt.insert(
-                tk.END, ">{}\n".format(str(p.relative_to(mods_path, walk_up=True)))
+        scan_cancelled.set()
+        scan_cancelled = Event()
+        __disable_install_button(install_button)
+
+        __remove_tagged_text(text_wdgt, "SCANNING")
+
+        # Resolved after the cancel and disable above,
+        # so that a failure cannot leave an earlier folder installable.
+        try:
+            relative_path = __relative_path(include_path, mods_path)
+        except ValueError as error:
+            message = "Cannot install: {} and {} are on different drives".format(
+                include_path, mods_path
             )
+            __show_error(text_wdgt, message, error)
+            return
+
+        include_pattern = re.compile(
+            r"^\s*include\s*=\s*{}$".format(re.escape(str(relative_path))),
+            flags=re.MULTILINE,
+        )
+
+        text_wdgt.insert(tk.END, "Scanning...\n", ("GREEN", "SCANNING"))
+        text_wdgt.see(tk.END)
+
+        checked: list[str] = []
+        scan = partial(
+            __find_installed_connector,
+            mods_path,
+            include_pattern,
+            checked,
+            scan_cancelled,
+        )
+        show = partial(
+            show_scan_result, checked, target_path, relative_path, scan_cancelled
+        )
+        root.submit_extraction(scan, show)
+
+    def show_scan_result(
+        checked: list[str],
+        target_path: Path,
+        relative_path: Path,
+        cancelled: Event,
+        future: Future[Optional[Path]],
+    ):
+        # A newer scan or a closed window makes this result, errors included, irrelevant.
+        if cancelled.is_set():
+            return
+
+        __remove_tagged_text(text_wdgt, "SCANNING")
+        text_wdgt.insert(tk.END, "".join(checked))
+        text_wdgt.see(tk.END)
+
+        try:
+            installed_path = future.result()
+        except (OSError, UnicodeDecodeError) as error:
+            message = "Could not scan {}: {}".format(target_path.parent, error)
+            __show_error(text_wdgt, message, error)
+            return
+
+        if installed_path:
+            text_wdgt.insert(
+                tk.END,
+                "\nValid gui_collect connector .ini already installed ".format(
+                    str(installed_path.absolute())
+                ),
+                "WARNING",
+            )
+            text_wdgt.insert(tk.END, "{}\n".format(installed_path.absolute()), "PATH")
+            text_wdgt.insert(tk.END, "No additional actions required.\n\n", "WARNING")
             text_wdgt.see(tk.END)
-            text_wdgt.update_idletasks()
 
-            try:
-                text = p.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
-                text = p.read_text(encoding="gb2312")
-
-            if include_pattern.search(text):
-                text_wdgt.insert(
-                    tk.END,
-                    "\nValid gui_collect connector .ini already installed ".format(
-                        str(p.absolute())
-                    ),
-                    "WARNING",
-                )
-                text_wdgt.insert(tk.END, "{}\n".format(p.absolute()), "PATH")
-                text_wdgt.insert(
-                    tk.END, "No additional actions required.\n\n", "WARNING"
-                )
-                text_wdgt.see(tk.END)
-
-                install_button.target_path = None
-                install_button.relative_path = None
-                if install_button.is_active:
-                    install_button.disable()
-                install_button.default_args = {
-                    "cursor": "left_ptr",
-                    "bg": "#333",
-                    "fg": "#666",
-                }
-                install_button.config(**install_button.default_args)
-
-                break
+            __disable_install_button(install_button)
         else:
             if target_path.exists():
                 text_wdgt.insert(
@@ -178,6 +273,7 @@ def open_install_connector_window(root):
     options_frame.grid(row=2, sticky="ns", padx=16, pady=16)
 
     root.wait_window(top_window)
+    scan_cancelled.set()
     return top_window.ret
 
 
@@ -280,6 +376,9 @@ def __create_text_widget(top_window, top_frame):
         "GREEN", foreground="#6F6", font=("Lucida Sans Typewriter", 10, "bold")
     )
     text_wdgt.tag_config("PATH", foreground="#4FF")
+    text_wdgt.tag_config(
+        "ERROR", foreground=ERROR_FG, font=("Lucida Sans Typewriter", 10, "bold")
+    )
     return text_wdgt
 
 

@@ -20,6 +20,10 @@ GAME_ACCENT_MAPPING = {
 }
 
 
+ERROR_FG = "#F44"
+DISABLED_FG = "#555"
+
+
 def clamp(n, min_n, max_n):
     return max(min(max_n, n), min_n)
 
