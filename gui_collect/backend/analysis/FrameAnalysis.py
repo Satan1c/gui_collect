@@ -142,6 +142,9 @@ class FrameAnalysis:
 
             components.append(c)
 
+        if missing_count := self.log_analysis.missing_texture_count:
+            logger.warning("Skipped missing texture files or broken links: %d", missing_count)
+
         for c in components:
             if game != "gi" or (game == "gi" and (len(c.object_indices) > 4 or c.name)):
                 # fmt: off

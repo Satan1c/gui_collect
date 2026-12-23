@@ -1,3 +1,4 @@
+import os
 import re
 import time
 import logging
@@ -34,6 +35,7 @@ class LogAnalysis:
         self._texture_dhashes = self._index_texture_dhashes()
         self._texture_sources: dict[Union[Path, tuple[int, int]], TextureSource] = {}
         self._directory_textures: Optional[dict[str, list[tuple[Path, re.Match[str]]]]] = None
+        self.missing_texture_count = 0
 
     def extract(
         self,
@@ -582,11 +584,21 @@ class LogAnalysis:
         draw = self.log_data[draw_id]
         candidates = {
             Path(path): info for path, info in draw.get("textures", {}).items()
-            if Path(path).is_file()
+            if os.path.isfile(path)
         }
 
         # Some dumps omit texture lines or encode filenames incorrectly.
-        return candidates or self._textures_from_directory(draw_id, draw)
+        return candidates or {
+            path: info
+            for path, info in self._textures_from_directory(draw_id, draw).items()
+            if os.path.isfile(path)
+        }
+
+    def _count_missing_textures(self, draw_id: str, found_slots: set[int]) -> int:
+        draw = self.log_data[draw_id]
+        listed = draw.get("textures") or self._textures_from_directory(draw_id, draw)
+
+        return len({int(info["texture_slot"]) for info in listed.values()} - found_slots)
 
     def collect_textures(self, component: Component) -> None:
         for draws in component.draw_data.values():
@@ -608,6 +620,8 @@ class LogAnalysis:
 
                     by_slot[slot] = (path, info)
 
+                self.missing_texture_count += self._count_missing_textures(draw_id, set(by_slot))
+
                 dhashes = self.log_data[draw_id].get("texture_dhashes", {})
                 data.textures = [
                     self._make_texture(*by_slot[slot], dhashes=dhashes)
@@ -628,7 +642,12 @@ class LogAnalysis:
     def _texture_source(self, path: Path) -> TextureSource:
         # The dumps of one texture are links to one file, so draws share its metadata.
         # Some file systems report no file ID.
-        stat = path.stat()
+        try:
+            stat = path.stat()
+        except OSError:
+            # The file vanished after it was listed: its metadata reads as unknown.
+            return TextureSource(path)
+
         key = (stat.st_dev, stat.st_ino) if stat.st_ino else path
 
         return self._texture_sources.setdefault(key, TextureSource(path))
