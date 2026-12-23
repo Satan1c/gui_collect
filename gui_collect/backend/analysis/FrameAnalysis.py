@@ -37,6 +37,7 @@ from gui_collect.backend.utils.buffer_utils.structs import (
 from gui_collect.common import open_folder
 from .JsonBuilder import JsonBuilder, JsonComponent
 from .LogAnalysis import LogAnalysis
+from .wine_symlinks import create_wine_symlinks
 from .component_export import (
     write_component_buffers,
     write_component_sk_buffer,
@@ -99,6 +100,7 @@ class FrameAnalysis:
     def __init__(self, frame_analysis_path: Path) -> None:
         logger.info("Starting Frame Analysis: <PATH>%s</PATH>\n", frame_analysis_path)
         self.path = frame_analysis_path
+        create_wine_symlinks(self.path)
         self.log_analysis = LogAnalysis(self.path)
         self.cfg = Config.get_instance().data
 
