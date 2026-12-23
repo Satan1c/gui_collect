@@ -39,6 +39,8 @@ class Config:
         print("\t- Loaded")
 
         self.config_key_callbacks: dict[str, list[Callable]] = {}
+        # Called after each change. The app replaces it to merge the saves of quick edits.
+        self.request_save: Callable[[], None] = self.save_config
 
     def set_config_key_value(
         self, key_path: list[str], value, is_path=False, echo=True
@@ -56,6 +58,7 @@ class Config:
             else:
                 d = d.__getattribute__(key)
 
+        self.request_save()
         self.trigger_callbacks(key_path, value)
 
         if echo:

@@ -32,6 +32,10 @@ class State:
         self.texture_picker = None
         self.extract_forms = []
 
+        # All games share one targeted ini: the last Generate or Clear on any page decides.
+        self.targeted_request = None
+        self.targeted_generation = None
+
     @staticmethod
     def get_instance():
         if State.__instance == None:

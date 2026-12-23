@@ -6,7 +6,7 @@ import tkinter.ttk as ttk
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from queue import Empty, SimpleQueue
-from typing import Callable, TypeVar
+from typing import Callable, Optional, TypeVar
 
 from gui_collect.backend.analysis import targeted_analysis
 from gui_collect.backend.config.Config import Config
@@ -22,6 +22,8 @@ logger = logging.getLogger()
 
 Result = TypeVar("Result")
 
+CONFIG_SAVE_DELAY_MS = 300
+
 
 class App(tk.Tk):
     def __init__(self, *args, **kwargs):
@@ -30,6 +32,8 @@ class App(tk.Tk):
         self.config(background=APP_STYLE["app_background"])
         self.state = State()
         self._extraction_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="extraction")
+        self._config_save_timer: Optional[str] = None
+        Config.get_instance().request_save = self._schedule_config_save
 
         # idk if that's needed, seems to be overridden in main()
         version = "1.5.0"
@@ -58,6 +62,19 @@ class App(tk.Tk):
 
     def close_workers(self) -> None:
         self._extraction_worker.shutdown(wait=True, cancel_futures=True)
+
+    def _schedule_config_save(self) -> None:
+        if self._config_save_timer is not None:
+            self.after_cancel(self._config_save_timer)
+
+        self._config_save_timer = self.after(CONFIG_SAVE_DELAY_MS, self._save_config)
+
+    def _save_config(self) -> None:
+        self._config_save_timer = None
+        try:
+            Config.get_instance().save_config()
+        except OSError as error:
+            logger.error("Could not save the settings: %s", error)
 
     def configure_grid(self):
         self.grid_rowconfigure(0, weight=1)
@@ -169,7 +186,6 @@ def main():
         logging_level = logging.INFO
     logger.setLevel(logging_level)
 
-    targeted_analysis.clear(emit_log=False)
     with tempfile.TemporaryDirectory() as temp_dir:
         cfg.temp_data["temp_dir"] = temp_dir
         app = App()
@@ -180,6 +196,8 @@ def main():
         app.title(f"GUI Collect v{version}")
         if cfg.save_block_message:
             logger.error(cfg.save_block_message)
+        # Cleared after the app is created: its log panel must show a failure.
+        targeted_analysis.clear(emit_log=False)
         textures = TextureManager(temp_dir, app)
 
         try:

@@ -228,8 +228,7 @@ class SettingsRouter(ScrollableFrame):
             if entry_text:
                 entry_text = int(entry_text)
 
-            setattr(multi_texture_select_cfg, cfg_key, entry_text)
-            logger.info(f"Set Config /{'/'.join(cfg_key_dir)}/{cfg_key}={entry_text}")
+            self.cfg.set_config_key_value(cfg_key_dir + [cfg_key], entry_text)
 
         for key, text in [
             (

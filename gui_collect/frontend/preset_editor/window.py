@@ -66,7 +66,7 @@ class PresetEditor(tk.Toplevel):
                 self.game_config,
                 accent_color,
                 show_message=self._show_message,
-                on_change=lambda key=key: self._log_change(key),
+                on_change=lambda key=key: self._save_change(key),
             )
             for name, view_class, key in (
                 (PRESETS_VIEW, PresetView, "texture_presets"),
@@ -113,8 +113,9 @@ class PresetEditor(tk.Toplevel):
             self.close_refused = False
         self.message.config(text=message)
 
-    def _log_change(self, key: str) -> None:
+    def _save_change(self, key: str) -> None:
         logger.info("Set Config: /game/%s/%s", self.game, key)
+        Config.get_instance().request_save()
 
     def _close(self) -> None:
         # Closing again discards the invalid input: the user must be able to leave.
@@ -126,11 +127,3 @@ class PresetEditor(tk.Toplevel):
             return
 
         self.destroy()
-        _save_config()
-
-
-def _save_config() -> None:
-    try:
-        Config.get_instance().save_config()
-    except OSError as error:
-        logger.error("Could not save the settings: %s", error)

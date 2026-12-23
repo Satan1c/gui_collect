@@ -3,8 +3,9 @@ import logging
 import tkinter as tk
 
 from concurrent.futures import Future
+from functools import partial
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 from .xtk.FlatButton import FlatButton
 from .xtk.EntryWithPlaceholder import EntryWithPlaceholder
@@ -35,6 +36,8 @@ from gui_collect.backend.analysis.skinning_resolver import (
 
 logger = logging.getLogger(__name__)
 
+INI_NOT_UPDATED = "Targeted Ini Generation Failed! The ini was not updated."
+
 
 class ExtractionInput(NamedTuple):
     name: str
@@ -42,6 +45,17 @@ class ExtractionInput(NamedTuple):
     component_names: list[str]
     options: list[CollectionOptions]
     path: Path
+
+
+class TargetedRequest(NamedTuple):
+    game: str
+    inputs: ExtractionInput
+
+
+class TargetedGeneration(NamedTuple):
+    game: str
+    # Takes the targeted options only: the inputs of the Generate are already bound.
+    write_ini: Callable[..., None]
 
 
 def _texture_component_indices(components: list[Component]) -> list[int]:
@@ -97,7 +111,6 @@ class ExtractForm(tk.Frame):
         self.parent = parent
         self.variant = variant
         self._extraction_active = False
-        self._targeted_request = 0
 
         self.accent_color = GAME_ACCENT_MAPPING[self.variant.value]
 
@@ -163,38 +176,6 @@ class ExtractForm(tk.Frame):
 
         targeted_options = self.cfg.data.game[self.variant.value].targeted_options
 
-        def handle_change_0(newValue: bool):
-            logger.info(
-                "Set Config: /game/%s/targeted_options/force_dump_dds = %s",
-                self.variant.value,
-                newValue,
-            )
-            targeted_options.force_dump_dds = newValue
-
-        def handle_change_1(newValue: bool):
-            logger.info(
-                "Set Config: /game/%s/targeted_options/dump_rt = %s",
-                self.variant.value,
-                newValue,
-            )
-            targeted_options.dump_rt = newValue
-
-        def handle_change_2(newValue: bool):
-            logger.info(
-                "Set Config: /game/%s/targeted_options/symlink = %s",
-                self.variant.value,
-                newValue,
-            )
-            targeted_options.symlink = newValue
-
-        def handle_change_3(newValue: bool):
-            logger.info(
-                "Set Config: /game/%s/targeted_options/share_dupes = %s",
-                self.variant.value,
-                newValue,
-            )
-            targeted_options.share_dupes = newValue
-
         checkbox_frame = tk.Frame(
             self.targeted_dump, height=100, bg=self.targeted_dump["bg"]
         )
@@ -210,7 +191,7 @@ class ExtractForm(tk.Frame):
             width=260,
             bg="#222",
             active_bg=self.accent_color,
-            on_change=handle_change_0,
+            on_change=partial(self._set_targeted_option, "force_dump_dds"),
             active=targeted_options.force_dump_dds,
             text="Force dump textures as .dds",
             tooltip_text="Some textures default to dumping as .jpg. Enable this option to ask 3dm to dump all texture as .dds which may improve their quality over their .jpg counterpart.",
@@ -221,7 +202,7 @@ class ExtractForm(tk.Frame):
             width=260,
             bg="#222",
             active_bg=self.accent_color,
-            on_change=handle_change_1,
+            on_change=partial(self._set_targeted_option, "dump_rt"),
             active=targeted_options.dump_rt,
             text="Dump render targets",
             tooltip_text=(
@@ -236,7 +217,7 @@ class ExtractForm(tk.Frame):
             width=170,
             bg="#222",
             active_bg=self.accent_color,
-            on_change=handle_change_2,
+            on_change=partial(self._set_targeted_option, "symlink"),
             active=targeted_options.symlink,
             text="Symlink",
             tooltip_text=(
@@ -251,7 +232,7 @@ class ExtractForm(tk.Frame):
             width=170,
             bg="#222",
             active_bg=self.accent_color,
-            on_change=handle_change_3,
+            on_change=partial(self._set_targeted_option, "share_dupes"),
             active=targeted_options.share_dupes,
             text="Share dupes",
             tooltip_text="Sets the share_dupes option in targeted analyse_options. Refer to d3dx.ini for further information about the share_dupes options.",
@@ -296,18 +277,15 @@ class ExtractForm(tk.Frame):
         )
         self.extract_name.pack(side="top", fill="x", pady=(0, 2))
 
-        def handle_path_change(newPath: str):
-            self.cfg.data.game[self.variant.value].extract_path = newPath
-            logger.info(
-                "Set Config: /game/extract/%s/extract_path = <PATH>%s</PATH>",
-                self.variant.value,
-                newPath,
-            )
+        game_path = ["game", self.variant.value]
+        options_path = game_path + ["game_options"]
 
         pp = PathPicker(
             self.extract_options_frame,
             value=self.cfg.data.game[self.variant.value].extract_path,
-            callback=handle_path_change,
+            callback=partial(
+                self.cfg.set_config_key_value, game_path + ["extract_path"], is_path=True
+            ),
             bg="#333",
             button_bg=self.accent_color,
             editable=True,
@@ -316,36 +294,14 @@ class ExtractForm(tk.Frame):
 
         game_options = self.cfg.data.game[self.variant.value].game_options
 
-        def handle_change_0(newValue: bool):
-            logger.info(
-                "Set Config: /game/%s/clean_extract_folder = %s",
-                self.variant.value,
-                newValue,
-            )
-            game_options.clean_extract_folder = newValue
-
-        def handle_change_1(newValue: bool):
-            logger.info(
-                "Set Config: /game/%s/open_extract_folder = %s",
-                self.variant.value,
-                newValue,
-            )
-            game_options.open_extract_folder = newValue
-
-        def handle_change_2(newValue: bool):
-            logger.info(
-                "Set Config: /game/%s/delete_frame_analysis = %s",
-                self.variant.value,
-                newValue,
-            )
-            game_options.delete_frame_analysis = newValue
-
         checkbox_0 = CompactCheckbox(
             self.extract_options_frame,
             height=30,
             active_bg=self.accent_color,
             active=game_options.clean_extract_folder,
-            on_change=handle_change_0,
+            on_change=partial(
+                self.cfg.set_config_key_value, options_path + ["clean_extract_folder"]
+            ),
             text="Clean extracted folder before extraction",
         )
         checkbox_1 = CompactCheckbox(
@@ -353,7 +309,9 @@ class ExtractForm(tk.Frame):
             height=30,
             active_bg=self.accent_color,
             active=game_options.open_extract_folder,
-            on_change=handle_change_1,
+            on_change=partial(
+                self.cfg.set_config_key_value, options_path + ["open_extract_folder"]
+            ),
             text="Open extracted folder after extraction",
         )
         checkbox_2 = CompactCheckbox(
@@ -361,7 +319,9 @@ class ExtractForm(tk.Frame):
             height=30,
             active_bg=self.accent_color,
             active=game_options.delete_frame_analysis,
-            on_change=handle_change_2,
+            on_change=partial(
+                self.cfg.set_config_key_value, options_path + ["delete_frame_analysis"]
+            ),
             text="Delete frame analysis after extraction",
         )
         checkbox_0.pack(side="top", pady=(3, 0), anchor="w", fill="x")
@@ -451,49 +411,85 @@ class ExtractForm(tk.Frame):
 
             return resolve_targets(folders, inputs.hashes, game, reverse_shapekeys)
 
-        self._targeted_request += 1
-        request = self._targeted_request
+        request = TargetedRequest(game, inputs)
+        self.state.targeted_request = request
         self.winfo_toplevel().submit_extraction(
-            resolve, lambda future: self._write_targeted_ini(request, inputs, future)
+            resolve, lambda future: self._write_targeted_ini(request, future)
         )
 
     def _write_targeted_ini(
         self,
-        request: int,
-        inputs: ExtractionInput,
+        request: TargetedRequest,
         future: Future[tuple[dict[str, ResolvedTarget], set[str]]],
     ) -> None:
+        is_latest = request is self.state.targeted_request
+        if is_latest:
+            self.state.targeted_request = None
+
         try:
             resolved, untraced = future.result()
 
             # Newer Generate, Clear or a page change makes this result stale.
-            if request != self._targeted_request or self.state.active_page != self.variant:
+            if not is_latest or self.state.active_page != self.variant:
                 logger.info("Discarded an outdated targeted ini request.")
                 return
 
+            inputs = request.inputs
             missing = [h for h in inputs.hashes if h not in resolved]
-            targeted_options = self.cfg.data.game[self.variant.value].targeted_options
             capture_points = [
                 p for h in inputs.hashes if h in resolved for p in resolved[h].capture_points
             ]
-            targeted_analysis.generate(
+            write_ini = partial(
+                targeted_analysis.generate,
                 inputs.name,
                 inputs.hashes,
                 inputs.component_names,
                 capture_points,
-                game=self.variant.value,
-                dump_rt=targeted_options.dump_rt,
-                force_dump_dds=targeted_options.force_dump_dds,
-                symlink=targeted_options.symlink,
-                share_dupes=targeted_options.share_dupes,
+                game=request.game,
                 use_builtin_shaders=bool(missing),
             )
+
+            self._write_with_options(write_ini)
+            self.state.targeted_generation = TargetedGeneration(request.game, write_ini)
             _report_targeted_ini(resolved, missing, untraced)
         except Exception:
-            logger.exception("Targeted Ini Generation Failed!")
+            logger.exception(INI_NOT_UPDATED)
+
+    def _write_with_options(self, write_ini: Callable[..., None]) -> None:
+        targeted_options = self.cfg.data.game[self.variant.value].targeted_options
+        write_ini(
+            dump_rt=targeted_options.dump_rt,
+            force_dump_dds=targeted_options.force_dump_dds,
+            symlink=targeted_options.symlink,
+            share_dupes=targeted_options.share_dupes,
+        )
+
+    def _set_targeted_option(self, name: str, value: bool) -> None:
+        game = self.variant.value
+        self.cfg.set_config_key_value(["game", game, "targeted_options", name], value)
+
+        generation = self.state.targeted_generation
+        if generation is not None and generation.game == game:
+            self._rewrite_targeted_ini(generation)
+            return
+
+        # A running Generate reads the options when it finishes.
+        request = self.state.targeted_request
+        if request is None or request.game != game:
+            logger.info("Press Generate to apply this option to the targeted ini.")
+
+    def _rewrite_targeted_ini(self, generation: TargetedGeneration) -> None:
+        try:
+            self._write_with_options(generation.write_ini)
+        except Exception:
+            logger.exception(INI_NOT_UPDATED)
+            return
+
+        logger.info("Updated the targeted ini. Press F10 in game to reload it.")
 
     def clear_targeted_dump_ini(self):
-        self._targeted_request += 1
+        self.state.targeted_request = None
+        self.state.targeted_generation = None
         targeted_analysis.clear()
 
     def _reverse_shapekeys(self) -> bool:

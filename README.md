@@ -16,7 +16,7 @@ Dowload zip and extract. Either double click `launch.bat` to automatically find 
 
 ## Texture presets
 
-Texture specs describe one kind of texture, and a preset picks textures with rules. Open the "Texture presets" button in the game's settings tab to edit both, in the "Presets" and "Texture specs" views. Edits take effect as you make them, and config.json is written when the editor closes and when the app closes.
+Texture specs describe one kind of texture, and a preset picks textures with rules. Open the "Texture presets" button in the game's settings tab to edit both, in the "Presets" and "Texture specs" views. Edits take effect as you make them, and each one is saved to config.json right away.
 
 A texture spec has a type (such as `Diffuse`), formats (patterns with `*` and `?`, such as `BC7*`, matched case-insensitively; empty matches any), an extension (`dds`, `jpg` or any), and inclusive bounds for width, height and mips. Several specs may share a type, or be identical. A spec used by a preset cannot be deleted.
 

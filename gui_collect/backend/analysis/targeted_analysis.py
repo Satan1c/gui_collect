@@ -34,7 +34,12 @@ def get_status() -> tuple[bool, bool]:
 
 
 def clear(emit_log: bool = True) -> None:
-    _filepath.write_text("", encoding="utf-8")
+    try:
+        _filepath.write_text("", encoding="utf-8")
+    except OSError as error:
+        logger.error("Could not clear the targeted ini, it was not updated: %s", error)
+        return
+
     if emit_log:
         logger.info(
             "Cleared targeted ini content from <PATH>%s</PATH>", _filepath.absolute()
