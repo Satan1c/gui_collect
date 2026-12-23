@@ -850,6 +850,10 @@ def parse_frame_analysis_log_file(log_path: Path):
 
 LOG_DRAW_ID_PATTERN = re.compile(r"\d{6}")
 LOG_BINDING_PATTERN = re.compile(r"^\s*(.*):(?: view=0x.*?)? resource=.*? hash=(.*)$")
+# XXMI writes no hash for an unknown resource, but the call goes on with the next slot.
+LOG_TEXTURE_BINDING_PATTERN = re.compile(
+    r"^\s*(.*):(?: view=0x.*?)? resource=\S*(?: hash=(.*))?"
+)
 LOG_HASH_PATTERN = re.compile(r"hash=([a-f0-9]+)")
 LOG_DRAW_ARGUMENT_PATTERN = re.compile(r"\b([a-z]+):(.+?\b)", re.IGNORECASE)
 
@@ -931,9 +935,14 @@ def _parse_log(log_path: Path, encoding: str):
                     if keyword not in log_data[draw_id]:
                         log_data[draw_id][keyword] = {}
 
+                    pattern = (
+                        LOG_TEXTURE_BINDING_PATTERN
+                        if keyword == "PSSetShaderResources"
+                        else LOG_BINDING_PATTERN
+                    )
                     line = log_file.readline()
-                    while s := LOG_BINDING_PATTERN.match(line):
-                        slot, fields = s.groups()
+                    while s := pattern.match(line):
+                        slot, fields = s.groups(default="")
                         _parse_resource_binding(log_data[draw_id], keyword, slot, fields)
                         line = log_file.readline()
                     lookahead = line
