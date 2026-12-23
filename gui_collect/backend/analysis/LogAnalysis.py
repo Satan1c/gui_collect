@@ -9,6 +9,7 @@ from gui_collect.backend.utils.buffer_utils.structs import BufferType
 
 from .log_cache import load_parsed_log
 from .structs import Component, ID_Data, Texture, TextureSource
+from .texture_bleed import is_texture_bleed, mark_texture_bleed
 
 
 DIR_TEXTURE_PATTERN = re.compile(r"^(\d{6})-ps-t(\d+)=(!.!=)?([a-f0-9]{8})")
@@ -641,14 +642,13 @@ class LogAnalysis:
                         index[match[1]].append((path, match))
             self._directory_textures = index
 
-        shader_resources = draw.get("PSSetShaderResources", {})
         return {
             path: {
                 "texture_slot": match[2],
                 "texture_hash": match[4],
                 "contamination": match[3][:-1] if match[3] else "",
                 "extension": path.suffix[1:].lower(),
-                "bleed": match[4] not in shader_resources.get(match[2], ""),
+                "bleed": is_texture_bleed(draw, match[2], match[4]),
             }
             for path, match in self._directory_textures.get(draw_id, [])
         }
@@ -826,6 +826,11 @@ def _parse_resource_binding(draw: dict, command: str, slot: str, fields: str) ->
             draw.setdefault("texture_dhashes", {})[key] = match[1].lower()
 
 
+def _pixel_shader_state(draw: dict) -> dict:
+    # Later draws inherit it even when the rest of the block is discarded.
+    return {k: draw[k] for k in ("PSSetShader", "PSSetShaderResources") if k in draw}
+
+
 def parse_frame_analysis_log_file(log_path: Path):
     started_at = time.monotonic()
     for encoding in ("utf-8", "cp1252"):
@@ -904,17 +909,6 @@ def _parse_log(log_path: Path, encoding: str):
                                 if m.group("contamination")
                                 else "",
                                 "extension": m.group("extension"),
-                                "bleed": (
-                                    True
-                                    if "PSSetShaderResources" not in log_data[draw_id]
-                                    else True
-                                    if m.group("texture_slot")
-                                    not in log_data[draw_id]["PSSetShaderResources"]
-                                    else m.group("texture_hash")
-                                    not in log_data[draw_id]["PSSetShaderResources"][
-                                        m.group("texture_slot")
-                                    ]
-                                ),
                             }
                         else:
                             if "render_targets" not in log_data[draw_id]:
@@ -973,11 +967,13 @@ def _parse_log(log_path: Path, encoding: str):
                     log_data[draw_id][keyword] = {arg[0]: arg[1] for arg in args}
 
                 elif keyword in ["DrawIndexedInstancedIndirect"]:
-                    log_data[draw_id] = {}
+                    log_data[draw_id] = _pixel_shader_state(log_data[draw_id])
 
                 elif keyword in ["ClearRenderTargetView"]:
-                    log_data[draw_id] = {}
+                    log_data[draw_id] = _pixel_shader_state(log_data[draw_id])
 
             else:
                 continue
+
+    mark_texture_bleed(log_data)
     return log_data
