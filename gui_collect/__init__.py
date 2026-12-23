@@ -71,10 +71,7 @@ class App(tk.Tk):
 
     def _save_config(self) -> None:
         self._config_save_timer = None
-        try:
-            Config.get_instance().save_config()
-        except OSError as error:
-            logger.error("Could not save the settings: %s", error)
+        _save_config_or_log()
 
     def configure_grid(self):
         self.grid_rowconfigure(0, weight=1)
@@ -168,6 +165,13 @@ class App(tk.Tk):
         )
 
 
+def _save_config_or_log() -> None:
+    try:
+        Config.get_instance().save_config()
+    except OSError as error:
+        logger.error("Could not save the settings: %s", error)
+
+
 def main():
     version = "1.5.0"
     app_id = f"petrascyll.gui_collect.{version}"
@@ -206,5 +210,5 @@ def main():
             logger.removeHandler(app.terminal_handler)
             textures.close()
             app.close_workers()
-    cfg.save_config()
+    _save_config_or_log()
     targeted_analysis.clear(emit_log=False)

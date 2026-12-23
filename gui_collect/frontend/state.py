@@ -82,6 +82,8 @@ class State:
     def update_active_page(self, active_page: Page):
         self.active_page = active_page
         self._cfg.active_game = active_page.value
+        Config.get_instance().request_save()
+
         for callback in self._active_page_callbacks:
             callback(active_page)
 
