@@ -29,6 +29,27 @@ from .xtk.FlatButton import FlatButton
 logger = logging.getLogger(__name__)
 
 
+def _log_unmatched_part(
+    component: Component, first_index: int, *, shown_count: int, picked_count: int
+) -> None:
+    part_index = sorted(component.object_indices).index(first_index)
+    part_name = component.name + component.object_classification[part_index]
+    draw_id = component.tex_index_id[first_index]
+    texture_count = len(component.draw_data[first_index][draw_id].textures)
+
+    if not texture_count:
+        logger.info("%s (%s): the dump holds no textures of this draw", part_name, draw_id)
+        return
+
+    reason = "no texture matched the preset"
+    if ignored_count := texture_count - shown_count:
+        reason += f", {ignored_count} ignored as left over from other draws"
+    if picked_count:
+        reason += f", {picked_count} already picked by hand"
+
+    logger.info("%s (%s): %s", part_name, draw_id, reason)
+
+
 class TexturePicker(tk.Frame):
     def __init__(self, parent, *args, **kwargs):
         tk.Frame.__init__(self, parent)
@@ -177,7 +198,14 @@ class TexturePicker(tk.Frame):
             part = self.texture_bar.get_component_part_frame(
                 component_index, first_index
             )
-            part.apply_preset(textures, preset, specs)
+            matched = part.apply_preset(textures, preset, specs)
+            if preset and not matched:
+                _log_unmatched_part(
+                    self._texture_components[component_index],
+                    first_index,
+                    shown_count=len(textures),
+                    picked_count=len(part.texture_frames),
+                )
 
     def bind_keys(self):
         self.bind_all("<s>", self.texture_bar.go_to_next)
@@ -514,10 +542,11 @@ class ComponentPartFrame(tk.Frame):
         textures: list[Texture],
         preset: Optional[TexturePreset],
         specs: list[TextureSpec],
-    ) -> None:
+    ) -> bool:
+        """Return whether the preset selected any texture."""
         self.remove_preset_textures()
         if preset is None:
-            return
+            return False
 
         matches = match_textures(
             textures,
@@ -528,6 +557,8 @@ class ComponentPartFrame(tk.Frame):
         )
         for texture, texture_type in matches:
             self.add_texture(texture, texture_type, from_preset=True)
+
+        return bool(matches)
 
     def remove_preset_textures(self, texture_type: Optional[str] = None) -> None:
         stale_slots = [
