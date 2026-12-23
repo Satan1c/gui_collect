@@ -238,11 +238,24 @@ class ExtractForm(tk.Frame):
             text="Share dupes",
             tooltip_text="Sets the share_dupes option in targeted analyse_options. Refer to d3dx.ini for further information about the share_dupes options.",
         )
+        checkbox_4 = CompactCheckbox(
+            self.targeted_dump,
+            height=30,
+            width=260,
+            bg="#222",
+            active_bg=self.accent_color,
+            on_change=partial(self._set_targeted_option, "hide_targeted_parts"),
+            active=targeted_options.hide_targeted_parts,
+            text="Hide targeted parts",
+            tooltip_text="Hides the added parts in game, so parts still visible are not added yet. Dumps are not affected.",
+        )
 
         checkbox_0.grid(row=0, column=0, padx=(3, 8), pady=(3, 0), sticky="nsew")
         checkbox_1.grid(row=1, column=0, padx=(3, 8), pady=(3, 0), sticky="nsew")
         checkbox_2.grid(row=0, column=1, padx=(3, 8), pady=(3, 0), sticky="nsew")
         checkbox_3.grid(row=1, column=1, padx=(3, 8), pady=(3, 3), sticky="nsew")
+        # Beside the buttons: another row would squeeze Extract at the default window size.
+        checkbox_4.pack(side="left", padx=(3, 8))
 
         generate_targeted_button = FlatButton(
             self.targeted_dump,
@@ -463,6 +476,7 @@ class ExtractForm(tk.Frame):
             force_dump_dds=targeted_options.force_dump_dds,
             symlink=targeted_options.symlink,
             share_dupes=targeted_options.share_dupes,
+            hide_targeted_parts=targeted_options.hide_targeted_parts,
         )
 
     def _set_targeted_option(self, name: str, value: bool) -> None:

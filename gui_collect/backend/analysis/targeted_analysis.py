@@ -57,9 +57,10 @@ def generate(
     force_dump_dds: bool = False,
     symlink: bool = False,
     share_dupes: bool = False,
+    hide_targeted_parts: bool = False,
     use_builtin_shaders: bool = False,
 ) -> None:
-    run_lines = _target_run_lines(game, dump_rt, force_dump_dds)
+    run_lines = _target_run_lines(game, dump_rt, force_dump_dds, hide_targeted_parts)
 
     targeted_content = "\n\n".join([
         "\n".join([
@@ -152,6 +153,7 @@ def generate(
     targeted = TARGETED
     targeted += _shader_sections(captures, builtins, model_hashes, extra_options)
     targeted += _preset_commands(game, extra_options)
+    targeted += HIDE_PRESET_COMMAND if hide_targeted_parts else ""
     targeted += TARGET_MODEL_HEADER
 
     _write_ini("".join([
@@ -184,7 +186,9 @@ def _write_ini(content: str) -> None:
         partial_path.unlink(missing_ok=True)
 
 
-def _target_run_lines(game: str, dump_rt: bool, force_dump_dds: bool) -> list[str]:
+def _target_run_lines(
+    game: str, dump_rt: bool, force_dump_dds: bool, hide_targeted_parts: bool
+) -> list[str]:
     rt_line = "{}run = CommandListRT".format("; " if not dump_rt else "")
     return [
         *([rt_line] if game in RENDER_TARGET_GAMES else []),
@@ -192,6 +196,7 @@ def _target_run_lines(game: str, dump_rt: bool, force_dump_dds: bool) -> list[st
         "run = CommandListTexture.jpg.dds"
         if not force_dump_dds
         else "run = CommandListTexture.dds",
+        *(["run = CommandListHide"] if hide_targeted_parts else []),
     ]
 
 
@@ -342,6 +347,14 @@ analyse_options = dump_tex
 
 [CommandListTexture.dds]
 analyse_options = dump_tex dds
+"""
+
+# Frame analysis is set for the whole dumped frame, so no draw is missing from a dump.
+HIDE_PRESET_COMMAND = """
+[CommandListHide]
+if hunting == 1 && !frame_analysis
+    handling = skip
+endif
 """
 
 TARGET_MODEL_HEADER = """

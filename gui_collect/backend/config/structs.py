@@ -22,6 +22,7 @@ class _TargetedConfigOptionData:
     dump_rt: bool = True
     symlink: bool = False
     share_dupes: bool = False
+    hide_targeted_parts: bool = False
 
 
 @dataclass
@@ -182,7 +183,13 @@ class ConfigData:
                 d,
                 default_config_data,
                 ["game", g, "targeted_options"],
-                {"force_dump_dds", "dump_rt", "symlink", "share_dupes"},
+                {
+                    "force_dump_dds",
+                    "dump_rt",
+                    "symlink",
+                    "share_dupes",
+                    "hide_targeted_parts",
+                },
             )
             _validate_helper(
                 d,
