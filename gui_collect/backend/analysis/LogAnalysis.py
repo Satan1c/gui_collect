@@ -828,7 +828,8 @@ def _parse_resource_binding(draw: dict, command: str, slot: str, fields: str) ->
 
 def _pixel_shader_state(draw: dict) -> dict:
     # Later draws inherit it even when the rest of the block is discarded.
-    return {k: draw[k] for k in ("PSSetShader", "PSSetShaderResources") if k in draw}
+    state_keys = ("PSSetShader", "null_pixel_shader", "PSSetShaderResources")
+    return {k: draw[k] for k in state_keys if k in draw}
 
 
 def parse_frame_analysis_log_file(log_path: Path):
@@ -855,6 +856,7 @@ LOG_TEXTURE_BINDING_PATTERN = re.compile(
     r"^\s*(.*):(?: view=0x.*?)? resource=\S*(?: hash=(.*))?"
 )
 LOG_HASH_PATTERN = re.compile(r"hash=([a-f0-9]+)")
+LOG_NULL_PIXEL_SHADER_PATTERN = re.compile(r"\bpPixelShader:0x0+,")
 LOG_DRAW_ARGUMENT_PATTERN = re.compile(r"\b([a-z]+):(.+?\b)", re.IGNORECASE)
 
 
@@ -962,6 +964,12 @@ def _parse_log(log_path: Path, encoding: str):
                     "VSSetShader",
                     "CSSetShader",
                 ]:
+                    if keyword == "PSSetShader":
+                        # A separate flag: file names still need the hash of the last shader.
+                        log_data[draw_id]["null_pixel_shader"] = bool(
+                            LOG_NULL_PIXEL_SHADER_PATTERN.search(line)
+                        )
+
                     hash_match = LOG_HASH_PATTERN.search(line)
                     if not hash_match:
                         continue
