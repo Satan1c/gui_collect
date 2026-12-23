@@ -1,8 +1,10 @@
 import logging
+import os
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog
 from tkinter.font import Font
+from typing import Optional
 
 from gui_collect.backend.analysis.frame_analysis_folders import list_frame_analysis_folders
 from gui_collect.backend.config.Config import Config
@@ -25,6 +27,7 @@ class AddressFrame(tk.Frame):
         self.target = target
         self.path: str = ""
         self.path_text = ""
+        self.picked_by_hand = False
 
         self.create_widgets()
         self.load_latest_frame_analysis()
@@ -81,8 +84,9 @@ class AddressFrame(tk.Frame):
         pick_latest_dump_btn.grid(row=0, column=1, sticky="nsew")
         pick_folder_btn.grid(row=0, column=2, sticky="nsew")
 
-    def set_path(self, text: str):
+    def set_path(self, text: str, picked_by_hand: bool = False):
         self.path = str(Path(text).resolve())
+        self.picked_by_hand = picked_by_hand
         logger.info("Set frame analysis path: <PATH>%s</PATH>", str(self.path))
 
         self.refresh_path_text()
@@ -93,32 +97,62 @@ class AddressFrame(tk.Frame):
             mustexist=True, title="Select Frame Analysis Folder"
         )
         if path:
-            self.set_path(path)
+            self.set_path(path, picked_by_hand=True)
 
-    def load_latest_frame_analysis(self):
+    def update_path_for_extraction(self) -> None:
+        if self.picked_by_hand:
+            self._warn_about_newer_dump()
+            return
+
+        location = self._saved_dump_location()
+        latest = _find_latest_dump(location) if location else None
+        if latest and str(latest.resolve()) != self.path:
+            self.load_latest_frame_analysis()
+
+    def _warn_about_newer_dump(self) -> None:
+        picked = Path(self.path)
+        # Extract reports a folder without a log.txt itself.
+        if not (picked / "log.txt").exists():
+            return
+
+        latest = _find_latest_dump(picked.parent)
+        if latest and os.path.getctime(latest) > os.path.getctime(picked):
+            logger.warning(
+                "Extracting from <PATH>%s</PATH>, which was picked by hand. "
+                "A newer frame analysis exists: <PATH>%s</PATH>. "
+                "Press the history button to use it.",
+                picked.name,
+                latest.name,
+            )
+
+    def _saved_dump_location(self) -> Optional[Path]:
         saved_path = (
             Config
             .get_instance()
             .data.game[self.target.value]
             .frame_analysis_parent_path
         )
-        if not saved_path:
-            return
-        frame_analysis_parent_path = Path(saved_path)
-        if not frame_analysis_parent_path.exists():
+        if not saved_path or not Path(saved_path).exists():
+            return None
+        return Path(saved_path)
+
+    def load_latest_frame_analysis(self):
+        frame_analysis_parent_path = self._saved_dump_location()
+        if frame_analysis_parent_path is None:
             return
 
         logger.info(
             "Looking for latest frame analysis in <PATH>%s</PATH>",
             str(frame_analysis_parent_path),
         )
-        frame_analysis_paths = list_frame_analysis_folders(frame_analysis_parent_path)
-        if frame_analysis_paths:
-            self.set_path(str(frame_analysis_paths[0]))
-        else:
-            self.set_path(saved_path)
+        latest = _find_latest_dump(frame_analysis_parent_path)
+        self.set_path(str(latest or frame_analysis_parent_path))
 
         return
+
+
+def _find_latest_dump(location: Path) -> Optional[Path]:
+    return next(iter(list_frame_analysis_folders(location)), None)
 
 
 # Maybe just a bit overkill

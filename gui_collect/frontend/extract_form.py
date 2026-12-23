@@ -505,6 +505,7 @@ class ExtractForm(tk.Frame):
             return
 
         started_at = time.monotonic()
+        self.parent.address_frame.update_path_for_extraction()
         inputs = self.collect_input()
         if inputs is None or not inputs.hashes:
             logger.error("Frame Analysis Aborted! No valid hashes provided.")
