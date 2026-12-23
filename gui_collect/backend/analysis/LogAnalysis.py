@@ -548,40 +548,35 @@ class LogAnalysis:
         a Draw ID that has likely misleading texture data.
 
         GI: First Draw ID above 000010
-        HSR/ZZZ: First Draw ID with render target o0
+        Others: Draw ID with the most textures that are not bleed,
+        among those with render target o0 if there are any
 
         Note that this its not guaranteed that the Draw ID
         chosen will be the best. Dumping render targets is
         optional as well...
         """
-        for first_index in component.draw_data:
-            for draw_call_id in component.draw_data[first_index]:
-                if game == "gi" and int(draw_call_id) >= 15:
-                    component.tex_index_id[first_index] = draw_call_id
-                    break
-
-                if game != "gi" and "render_targets" in self.log_data[draw_call_id]:
-                    has_o0 = any([
-                        rt["slot"] == "0"
-                        for rt in self.log_data[draw_call_id]["render_targets"].values()
-                    ])
-                    if has_o0:
-                        component.tex_index_id[first_index] = draw_call_id
-                        break
-
-            # No good draw id: GI defaults to the first one.
-            # Other games avoid picking a depth pass without textures.
-            else:
-                draw_ids = component.draw_data[first_index]
-                component.tex_index_id[first_index] = (
-                    next(iter(draw_ids))
-                    if game == "gi"
-                    else max(draw_ids, key=self._count_texture_slots)
+        for first_index, draw_ids in component.draw_data.items():
+            if game == "gi":
+                component.tex_index_id[first_index] = next(
+                    (draw_id for draw_id in draw_ids if int(draw_id) >= 15),
+                    next(iter(draw_ids)),
                 )
+                continue
 
-    def _count_texture_slots(self, draw_id: str) -> int:
+            color_draw_ids = [draw_id for draw_id in draw_ids if self._has_color_target(draw_id)]
+            component.tex_index_id[first_index] = max(
+                color_draw_ids or draw_ids, key=self._count_used_texture_slots
+            )
+
+    def _has_color_target(self, draw_id: str) -> bool:
+        render_targets = self.log_data[draw_id].get("render_targets", {})
+        return any(rt["slot"] == "0" for rt in render_targets.values())
+
+    def _count_used_texture_slots(self, draw_id: str) -> int:
         candidates = self._texture_candidates(draw_id)
-        return len({int(info["texture_slot"]) for info in candidates.values()})
+        return len({
+            int(info["texture_slot"]) for info in candidates.values() if not info["bleed"]
+        })
 
     def _texture_candidates(self, draw_id: str) -> dict[Path, dict]:
         draw = self.log_data[draw_id]
