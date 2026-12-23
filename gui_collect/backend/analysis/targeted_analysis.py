@@ -1,4 +1,5 @@
 import logging
+import os
 
 from pathlib import Path
 from typing import Sequence
@@ -28,7 +29,7 @@ def get_status() -> tuple[bool, bool]:
     exists = _filepath.exists()
     enabled = False
     if exists:
-        text = _filepath.read_text()
+        text = _filepath.read_text(encoding="utf-8")
         enabled = len(text) > 0
     return exists, enabled
 
@@ -153,16 +154,34 @@ def generate(
     targeted += _preset_commands(game, extra_options)
     targeted += TARGET_MODEL_HEADER
 
-    with open(_filepath, "w") as f:
-        f.write(targeted)
-        f.write(targeted_content)
-        f.write("\n\n")
-        f.write(TEXT_PRINT)
-        f.write(text_print_content)
-        f.write("\n\n")
-        f.write(";-------------FILE END--------------\n")
+    _write_ini("".join([
+        targeted,
+        targeted_content,
+        "\n\n",
+        TEXT_PRINT,
+        text_print_content,
+        "\n\n",
+        ";-------------FILE END--------------\n",
+    ]))
 
     logger.info("Wrote targeted ini content to <PATH>%s</PATH>", _filepath.absolute())
+
+
+def _write_ini(content: str) -> None:
+    # Resolved first: replacing a symlink would leave its target outdated.
+    path = _filepath.resolve()
+
+    # Outside Windows, os.replace would overwrite a read-only ini: opening it reports the error.
+    path.open("a").close()
+
+    # Written aside first: a failed write must not damage the ini.
+    # The game loads only names that end in .ini.
+    partial_path = path.with_name(path.name + ".partial")
+    try:
+        partial_path.write_text(content, encoding="utf-8")
+        os.replace(partial_path, path)
+    finally:
+        partial_path.unlink(missing_ok=True)
 
 
 def _target_run_lines(game: str, dump_rt: bool, force_dump_dds: bool) -> list[str]:
