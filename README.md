@@ -55,7 +55,7 @@ To take a targeted dump:
 
 Generate traces each hash through the 5 newest frame analysis folders that have a log.txt. If a recent dump already contains the hashes, Generate uses it to make the new dump smaller.
 
-"Hide targeted parts" makes the game skip drawing the added meshes while hunting is on, so the parts still visible are the ones not added yet. They are drawn again during a frame analysis, so dumps still contain them.
+"Hide targeted parts" makes the game skip drawing the added meshes while hunting is on, so the parts still visible are the ones not added yet. They are drawn again during a frame analysis, so dumps still contain them. Draws with fewer than 6 indices, non-indexed draws and indirect draws are never skipped.
 
 Limits:
 - Each matched buffer or texture is dumped whole.

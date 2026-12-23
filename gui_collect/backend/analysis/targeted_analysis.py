@@ -350,9 +350,10 @@ analyse_options = dump_tex dds
 """
 
 # Frame analysis is set for the whole dumped frame, so no draw is missing from a dump.
+# index_count is 0 for non-indexed and indirect draws, so those are never skipped.
 HIDE_PRESET_COMMAND = """
 [CommandListHide]
-if hunting == 1 && !frame_analysis
+if hunting == 1 && !frame_analysis && index_count >= 6
     handling = skip
 endif
 """
