@@ -10,7 +10,8 @@ def mark_texture_bleed(log_data: dict[str, dict]) -> None:
     """
     Store the texture slots in use in every draw, and `bleed` in every texture.
     D3D11 bindings persist between draws, so a slot which the draw does not bind may still be in use:
-    another draw may bind it for the same pixel shader, or the draw may reuse all textures of the previous one.
+    another draw may bind it for the same pixel shader,
+    or the draw binds no textures and the previous draw used that slot.
     """
     slots_by_shader = _collect_slots_by_shader(log_data)
 

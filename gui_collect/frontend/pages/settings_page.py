@@ -208,7 +208,7 @@ class SettingsRouter(ScrollableFrame):
             ),
             (
                 cfg_key_dir + ["ignore_texture_bleed"],
-                "Ignore textures which where not explicitly bound to the shader within the draw call (texture bleed)",
+                "Ignore textures left over from other draws that this draw's shader does not seem to use (texture bleed)",
             ),
         ]:
             self.create_checkbox(
