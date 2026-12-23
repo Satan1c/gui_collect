@@ -14,6 +14,7 @@ from .xtk.CompactCheckbox import CompactCheckbox
 from .xtk.PathPicker import PathPicker
 from .xtk.ScrollableFrame import ScrollableFrame
 
+from .data import Page
 from .style import brighter, GAME_ACCENT_MAPPING
 from .state import State
 
@@ -429,8 +430,8 @@ class ExtractForm(tk.Frame):
         try:
             resolved, untraced = future.result()
 
-            # Newer Generate, Clear or a page change makes this result stale.
-            if not is_latest or self.state.active_page != self.variant:
+            # Newer Generate, Clear or a switch to another game makes this result stale.
+            if not is_latest or self.state.active_page not in (self.variant, Page.settings):
                 logger.info("Discarded an outdated targeted ini request.")
                 return
 
