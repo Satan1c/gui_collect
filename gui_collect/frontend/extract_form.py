@@ -541,7 +541,7 @@ class ExtractForm(tk.Frame):
         game = self.variant.value
         reverse_shapekeys = self._reverse_shapekeys()
         game_config = self.cfg.data.game[game]
-        has_preset = game_config.get_active_preset() is not None
+        preset = game_config.get_active_preset()
         ignore_texture_bleed = (
             game_config.multi_texture_select_options.ignore_texture_bleed
         )
@@ -555,9 +555,10 @@ class ExtractForm(tk.Frame):
                 game=game,
                 reverse_shapekeys=reverse_shapekeys,
             )
-            if components is not None and has_preset:
+            if components is not None and preset is not None:
                 read_match_metadata(
                     [components[i] for i in _texture_component_indices(components)],
+                    preset,
                     ignore_texture_bleed=ignore_texture_bleed,
                 )
             return frame, components

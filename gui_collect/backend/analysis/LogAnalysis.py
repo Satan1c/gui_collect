@@ -3,7 +3,7 @@ import time
 import logging
 from collections import defaultdict
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 from gui_collect.backend.utils.buffer_utils.structs import BufferType
 
@@ -32,7 +32,7 @@ class LogAnalysis:
         self._index_draws()
 
         self._texture_dhashes = self._index_texture_dhashes()
-        self._texture_sources: dict[Path, TextureSource] = {}
+        self._texture_sources: dict[Union[Path, tuple[int, int]], TextureSource] = {}
         self._directory_textures: Optional[dict[str, list[tuple[Path, re.Match[str]]]]] = None
 
     def extract(
@@ -617,16 +617,21 @@ class LogAnalysis:
     def _make_texture(
         self, path: Path, info: dict, *, dhashes: dict[tuple[int, str], str]
     ) -> Texture:
-        if path not in self._texture_sources:
-            self._texture_sources[path] = TextureSource(path)
-
         texture_hash = info["texture_hash"].lower()
         key = (int(info["texture_slot"]), texture_hash)
         dhash = dhashes.get(key)
         if dhash is None and not info["contamination"]:
             dhash = self._texture_dhashes.get(texture_hash)
 
-        return Texture(path, source=self._texture_sources[path], dhash=dhash, **info)
+        return Texture(path, source=self._texture_source(path), dhash=dhash, **info)
+
+    def _texture_source(self, path: Path) -> TextureSource:
+        # The dumps of one texture are links to one file, so draws share its metadata.
+        # Some file systems report no file ID.
+        stat = path.stat()
+        key = (stat.st_dev, stat.st_ino) if stat.st_ino else path
+
+        return self._texture_sources.setdefault(key, TextureSource(path))
 
     def _textures_from_directory(self, draw_id: str, draw: dict) -> dict[Path, dict]:
         if self._directory_textures is None:

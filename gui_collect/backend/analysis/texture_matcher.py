@@ -221,18 +221,23 @@ def iter_part_draws(
 
 
 def read_match_metadata(
-    components: Iterable[Component], *, ignore_texture_bleed: bool
+    components: Iterable[Component], preset: TexturePreset, *, ignore_texture_bleed: bool
 ) -> None:
     """
     Fill the metadata caches ahead of matching, so that the file reads happen off the Tk thread.
+    Textures in a slot that no rule uses are left out: each may cost a texdiag run.
     """
+    uses_any_slot = any(not rule.slots for rule in preset.rules)
+    rule_slots = {slot for rule in preset.rules for slot in rule.slots}
+
     for _, _, draws in iter_part_draws(
         components, ignore_texture_bleed=ignore_texture_bleed
     ):
         for texture in chain.from_iterable(draws.values()):
-            texture.load_format()
-            texture.dimensions
-            texture.source.mip_count
+            if uses_any_slot or texture.slot in rule_slots:
+                texture.load_format()
+                texture.dimensions
+                texture.source.mip_count
 
 
 def _rank(texture: Texture, preferred_slots: list[int]) -> tuple[int, int, int, str]:

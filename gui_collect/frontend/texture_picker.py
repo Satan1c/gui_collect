@@ -163,6 +163,7 @@ class TexturePicker(tk.Frame):
         read = partial(
             read_match_metadata,
             self._texture_components,
+            preset,
             ignore_texture_bleed=self._ignore_texture_bleed(),
         )
         finish = partial(self._finish_preset_switch, request, preset)
