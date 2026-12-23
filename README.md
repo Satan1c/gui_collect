@@ -50,7 +50,7 @@ To take a targeted dump:
 1. Paste the hashes into the component list (IB, Draw VB or Blend VB).
 2. Press "Generate" in the "Targeted Frame Analysis" section.
 3. In game, press F10 to reload, then F8 to dump, with the character visible and mods off.
-4. Press the history button in the address bar, left of the folder button, to load the newest dump.
+4. Only if you chose a folder with the folder button since the app started: press the history button in the address bar, left of the folder button, to load the newest dump. Otherwise "Extract" finds it by itself.
 5. Press "Extract".
 
 Generate traces each hash through the 5 newest frame analysis folders that have a log.txt. If a recent dump already contains the hashes, Generate uses it to make the new dump smaller.

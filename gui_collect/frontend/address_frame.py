@@ -1,12 +1,14 @@
 import logging
-import os
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog
 from tkinter.font import Font
 from typing import Optional
 
-from gui_collect.backend.analysis.frame_analysis_folders import list_frame_analysis_folders
+from gui_collect.backend.analysis.frame_analysis_folders import (
+    creation_time,
+    list_frame_analysis_folders,
+)
 from gui_collect.backend.config.Config import Config
 from gui_collect.common.file_explorer import _SYSTEM
 from .data import Page
@@ -115,14 +117,14 @@ class AddressFrame(tk.Frame):
         if not (picked / "log.txt").exists():
             return
 
-        latest = _find_latest_dump(picked.parent)
-        if latest and os.path.getctime(latest) > os.path.getctime(picked):
+        newer = _find_newer_dump(picked)
+        if newer:
             logger.warning(
                 "Extracting from <PATH>%s</PATH>, which was picked by hand. "
                 "A newer frame analysis exists: <PATH>%s</PATH>. "
                 "Press the history button to use it.",
                 picked.name,
-                latest.name,
+                newer.name,
             )
 
     def _saved_dump_location(self) -> Optional[Path]:
@@ -153,6 +155,19 @@ class AddressFrame(tk.Frame):
 
 def _find_latest_dump(location: Path) -> Optional[Path]:
     return next(iter(list_frame_analysis_folders(location)), None)
+
+
+def _find_newer_dump(picked: Path) -> Optional[Path]:
+    picked_time = creation_time(picked)
+    if picked_time is None:
+        return None
+
+    for dump in list_frame_analysis_folders(picked.parent):
+        dump_time = creation_time(dump)
+        if dump_time is not None:
+            return dump if dump_time > picked_time else None
+
+    return None
 
 
 # Maybe just a bit overkill
