@@ -32,7 +32,7 @@ class App(tk.Tk):
         self._extraction_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="extraction")
 
         # idk if that's needed, seems to be overridden in main()
-        version = "1.4.1"
+        version = "1.5.0"
         self.title(f"GUI Collect v{version}")
         self.geometry("1368x840")
         # self.geometry('1650x800')
@@ -152,7 +152,7 @@ class App(tk.Tk):
 
 
 def main():
-    version = "1.4.2"
+    version = "1.5.0"
     app_id = f"petrascyll.gui_collect.{version}"
     # https://stackoverflow.com/a/1552105
     try:
@@ -178,6 +178,8 @@ def main():
         except:
             pass
         app.title(f"GUI Collect v{version}")
+        if cfg.save_block_message:
+            logger.error(cfg.save_block_message)
         textures = TextureManager(temp_dir, app)
 
         try:
