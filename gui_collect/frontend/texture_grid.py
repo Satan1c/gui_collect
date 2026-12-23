@@ -74,6 +74,8 @@ class TextureGrid(tk.Frame):
             #  },
         }
         self.frame_states: dict[ScrollableFrame, DrawFrameState] = {}
+        # (component_index, first_index) of the parts whose draw call the user has chosen
+        self._user_chosen_parts: set[tuple[int, int]] = set()
 
     def enable_multi_mode(self, *_, **__):
         # logger.debug('Shift pressed down')
@@ -314,8 +316,19 @@ class TextureGrid(tk.Frame):
     def set_active_grid_id(
         self, component_index: int, first_index: int, id: str, event
     ):
+        self._user_chosen_parts.add((component_index, first_index))
         self.frames[component_index][first_index]["active_id"] = id
         self.set_active_grid(component_index, first_index)
+
+    def show_preset_draw(self, component_index: int, first_index: int, id: str) -> None:
+        frames = self.frames[component_index][first_index]
+        part = (component_index, first_index)
+        if part in self._user_chosen_parts or frames["active_id"] == id:
+            return
+
+        frames["active_id"] = id
+        if part == (self.component_index, self.first_index):
+            self.set_active_grid(component_index, first_index)
 
     def _ensure_frame(self, component_index: int, first_index: int, draw_id: str) -> None:
         frames = self.frames[component_index][first_index]
@@ -442,6 +455,7 @@ class TextureGrid(tk.Frame):
                         self.frames[component_index][first_index][id].destroy()
         self.frames = {}
         self.frame_states = {}
+        self._user_chosen_parts = set()
         self.components = None
 
     def create_widgets(self, scrollable_frame, textures: list[Texture], component_index, first_index):

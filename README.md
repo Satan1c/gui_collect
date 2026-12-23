@@ -33,7 +33,7 @@ Example, with the rules 1 Diffuse t3; 2 LightMap t5; 3 MaterialMap t6, depends o
 
 In the texture picker, the "Preset" dropdown chooses a preset; "None" turns presets off. The active preset is applied when the picker opens and when you switch presets, and each pick takes the type of its spec. Only one texture per type is picked. You can still change the selection by hand. Textures picked by hand are kept, and preset picks which would use their slot or type are left out.
 
-Rules only see the textures of the draw call that the picker shows first for each component part. Bleed textures are skipped when "Ignore textures left over from other draws that this draw's shader does not seem to use (texture bleed)" is on.
+Rules run on each draw call of a component part separately, and the picks come from the one draw call where the most rules match. On a tie, the draw call that the picker shows first without a preset wins, then the lowest draw ID. The picker opens the part on the draw call that was used, unless you chose another one. Bleed textures are skipped when "Ignore textures left over from other draws that this draw's shader does not seem to use (texture bleed)" is on.
 
 A preset name must be unique, not empty, and not `None` in any letter case. Presets saved before texture specs existed are converted on first start; the original config is kept as `config.before-texture-specs.json`. Invalid specs, presets and rules are dropped on load, after the original file is copied to `config.invalid-presets.json`.
 

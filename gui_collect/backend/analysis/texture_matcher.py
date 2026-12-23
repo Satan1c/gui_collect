@@ -1,6 +1,7 @@
 from collections import Counter
 from fnmatch import fnmatchcase
 from functools import partial
+from itertools import chain
 from typing import Iterable, Iterator, Optional
 
 from gui_collect.backend.config.texture_presets import PresetRule, TexturePreset
@@ -16,26 +17,33 @@ def match_textures(
     textures: Iterable[Texture],
     preset: TexturePreset,
     specs: Iterable[TextureSpec],
-    *,
-    taken_slots: Iterable[int] = (),
-    taken_types: Iterable[str] = (),
 ) -> list[tuple[Texture, str]]:
     """
-    Match a preset against the textures of one component part.
-    Requirements and incompatibilities are judged on these textures alone:
-    matches on a taken slot or type are left out afterwards.
+    Match a preset against the textures of one draw call.
     """
     specs_by_id = {spec.id: spec for spec in specs}
     matches = _run_until_stable(textures, preset.rules, specs_by_id)
 
-    taken_slots, taken_types = set(taken_slots), set(taken_types)
-    typed = [(t, specs_by_id[rule.spec_id].texture_type) for t, rule in matches]
+    return [(t, specs_by_id[rule.spec_id].texture_type) for t, rule in matches]
 
-    return [
-        (texture, texture_type)
-        for texture, texture_type in typed
-        if texture.slot not in taken_slots and texture_type not in taken_types
-    ]
+
+def match_best_draw(
+    draws: dict[str, list[Texture]],
+    preset: TexturePreset,
+    specs: Iterable[TextureSpec],
+) -> tuple[str, list[tuple[Texture, str]]]:
+    """
+    Match a preset against each draw call of one component part on its own.
+    Return the ID and matches of the draw call with the most matched rules:
+    on a tie, the first one.
+    """
+    matches_by_draw = {
+        draw_id: match_textures(textures, preset, specs)
+        for draw_id, textures in draws.items()
+    }
+    best_id = max(matches_by_draw, key=lambda draw_id: len(matches_by_draw[draw_id]))
+
+    return best_id, matches_by_draw[best_id]
 
 
 def _run_until_stable(
@@ -187,19 +195,29 @@ def _run_rules(
     return matches
 
 
-def iter_initial_draw_textures(
+def iter_part_draws(
     components: Iterable[Component], *, ignore_texture_bleed: bool
-) -> Iterator[tuple[int, int, list[Texture]]]:
+) -> Iterator[tuple[int, int, dict[str, list[Texture]]]]:
     """
-    Yield (component index, first index, textures) for every component part,
-    with the textures of the draw call which the texture picker shows first.
+    Yield (component index, first index, textures by draw ID) for every component part.
+    The preferred draw call comes first, then the others by ID.
     """
     for component_index, component in enumerate(components):
         for first_index in component.object_indices:
-            draw_id = component.tex_index_id[first_index]
-            textures = component.draw_data[first_index][draw_id].textures
-            shown = [t for t in textures if not (ignore_texture_bleed and t.bleed)]
-            yield component_index, first_index, shown
+            draw_data = component.draw_data[first_index]
+            draw_ids = dict.fromkeys(
+                [component.tex_index_id[first_index], *sorted(draw_data)]
+            )
+
+            draws = {
+                draw_id: [
+                    t
+                    for t in draw_data[draw_id].textures
+                    if not (ignore_texture_bleed and t.bleed)
+                ]
+                for draw_id in draw_ids
+            }
+            yield component_index, first_index, draws
 
 
 def read_match_metadata(
@@ -208,10 +226,10 @@ def read_match_metadata(
     """
     Fill the metadata caches ahead of matching, so that the file reads happen off the Tk thread.
     """
-    for _, _, textures in iter_initial_draw_textures(
+    for _, _, draws in iter_part_draws(
         components, ignore_texture_bleed=ignore_texture_bleed
     ):
-        for texture in textures:
+        for texture in chain.from_iterable(draws.values()):
             texture.load_format()
             texture.dimensions
             texture.source.mip_count

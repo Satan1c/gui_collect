@@ -8,10 +8,9 @@ from typing import Callable, Optional
 
 from gui_collect.backend.config.Config import Config
 from gui_collect.backend.config.texture_presets import TexturePreset
-from gui_collect.backend.config.texture_specs import TextureSpec
 from gui_collect.backend.analysis.texture_matcher import (
-    iter_initial_draw_textures,
-    match_textures,
+    iter_part_draws,
+    match_best_draw,
     read_match_metadata,
 )
 from gui_collect.backend.analysis.structs import Component, ComponentTextures, Texture
@@ -29,25 +28,31 @@ from .xtk.FlatButton import FlatButton
 logger = logging.getLogger(__name__)
 
 
-def _log_unmatched_part(
-    component: Component, first_index: int, *, shown_count: int, picked_count: int
+def _log_unselected_part(
+    component: Component,
+    first_index: int,
+    draws: dict[str, list[Texture]],
+    *,
+    has_match: bool,
 ) -> None:
     part_index = sorted(component.object_indices).index(first_index)
     part_name = component.name + component.object_classification[part_index]
-    draw_id = component.tex_index_id[first_index]
-    texture_count = len(component.draw_data[first_index][draw_id].textures)
 
-    if not texture_count:
-        logger.info("%s (%s): the dump holds no textures of this draw", part_name, draw_id)
+    if has_match:
+        logger.info("%s: textures picked by hand replace all preset matches", part_name)
         return
 
-    reason = "no texture matched the preset"
-    if ignored_count := texture_count - shown_count:
-        reason += f", {ignored_count} ignored as left over from other draws"
-    if picked_count:
-        reason += f", {picked_count} already picked by hand"
+    draw_count = f"{len(draws)} draw{'s' if len(draws) > 1 else ''}"
+    texture_count = sum(len(d.textures) for d in component.draw_data[first_index].values())
+    if not texture_count:
+        logger.info("%s: the dump holds no textures of its %s", part_name, draw_count)
+        return
 
-    logger.info("%s (%s): %s", part_name, draw_id, reason)
+    reason = f"no texture matched the preset in {draw_count}"
+    if ignored_count := texture_count - sum(map(len, draws.values())):
+        reason += f", {ignored_count} ignored as left over from other draws"
+
+    logger.info("%s: %s", part_name, reason)
 
 
 class TexturePicker(tk.Frame):
@@ -191,20 +196,26 @@ class TexturePicker(tk.Frame):
 
     def _apply_preset(self, preset: Optional[TexturePreset]) -> None:
         specs = Config.get_instance().data.game[self._game].texture_specs
-        for component_index, first_index, textures in iter_initial_draw_textures(
+        for component_index, first_index, draws in iter_part_draws(
             self._texture_components,
             ignore_texture_bleed=self._ignore_texture_bleed(),
         ):
             part = self.texture_bar.get_component_part_frame(
                 component_index, first_index
             )
-            matched = part.apply_preset(textures, preset, specs)
-            if preset and not matched:
-                _log_unmatched_part(
+            if preset is None:
+                part.remove_preset_textures()
+                continue
+
+            draw_id, matches = match_best_draw(draws, preset, specs)
+            if part.apply_preset_matches(matches):
+                self.texture_grid.show_preset_draw(component_index, first_index, draw_id)
+            else:
+                _log_unselected_part(
                     self._texture_components[component_index],
                     first_index,
-                    shown_count=len(textures),
-                    picked_count=len(part.texture_frames),
+                    draws,
+                    has_match=bool(matches),
                 )
 
     def bind_keys(self):
@@ -537,28 +548,24 @@ class ComponentPartFrame(tk.Frame):
         self.texture_frames[texture.slot] = c
         self.pack_list_widgets()
 
-    def apply_preset(
-        self,
-        textures: list[Texture],
-        preset: Optional[TexturePreset],
-        specs: list[TextureSpec],
-    ) -> bool:
-        """Return whether the preset selected any texture."""
+    def apply_preset_matches(self, matches: list[tuple[Texture, str]]) -> bool:
+        """
+        Replace the preset's picks, leaving out matches on a slot or type picked by hand.
+        Return whether any texture was selected.
+        """
         self.remove_preset_textures()
-        if preset is None:
-            return False
 
-        matches = match_textures(
-            textures,
-            preset,
-            specs,
-            taken_slots=self.texture_frames,
-            taken_types=[c.texture_type for c in self.texture_frames.values()],
-        )
-        for texture, texture_type in matches:
+        taken_slots = set(self.texture_frames)
+        taken_types = {c.texture_type for c in self.texture_frames.values()}
+        free = [
+            (texture, texture_type)
+            for texture, texture_type in matches
+            if texture.slot not in taken_slots and texture_type not in taken_types
+        ]
+        for texture, texture_type in free:
             self.add_texture(texture, texture_type, from_preset=True)
 
-        return bool(matches)
+        return bool(free)
 
     def remove_preset_textures(self, texture_type: Optional[str] = None) -> None:
         stale_slots = [
